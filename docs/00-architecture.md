@@ -52,7 +52,8 @@ mini-redis 是一个用 C++17 编写的教学型 Redis。目标是 **用尽量�
 | `src/db.*` `src/expire.*` | 键空间、过期 | `db.c` `expire.c` |
 | `src/t_string.*` `t_list` `t_hash` `t_set` `t_zset` | 各类型命令 | 同名 |
 | `src/rdb.*` `src/aof.*` | 持久化 | 同名 |
-| `src/pubsub.*` `src/multi.*` `src/evict.*` | 发布订阅、事务、淘汰 | 同名 |
+| `src/pubsub.*` `src/multi.*` `src/evict.*` `src/zmalloc.*` | 发布订阅、事务、淘汰、内存统计 | 同名 |
+| `src/util.*` | string2ll、glob 匹配、时间 | `util.c` |
 
 ## 3. 实现计划（每一步 = 一个 commit + 一个 tag + 一篇 docs）
 
@@ -68,14 +69,17 @@ mini-redis 是一个用 C++17 编写的教学型 Redis。目标是 **用尽量�
 | 07 | `step-07-object` | redisObject、引用计数、字符串编码 |
 | 08 | `step-08-resp` | RESP2 协议解析与回复编码 |
 | 09 | `step-09-ae` | ae 事件循环（select 实现）+ anet |
-| 10 | `step-10-server` | server/client/命令表，PING/ECHO/GET/SET 等字符串命令 |
+| 10 | `step-10-server` | server/client/命令表/键空间，字符串与通用键命令 |
 | 11 | `step-11-expire` | TTL、惰性删除 + 定期删除 |
-| 12 | `step-12-types` | List/Hash/Set/ZSet 命令与编码转换 |
-| 13 | `step-13-rdb` | RDB 快照 SAVE/加载 |
-| 14 | `step-14-aof` | AOF 追加、重放、BGREWRITEAOF(同步版) |
-| 15 | `step-15-pubsub` | 发布订阅 |
-| 16 | `step-16-multi` | MULTI/EXEC/DISCARD/WATCH |
-| 17 | `step-17-evict` | maxmemory 与近似 LRU 淘汰 |
+| 12 | `step-12-list` | List 类型（listpack ↔ linkedlist） |
+| 13 | `step-13-hash` | Hash 类型（listpack ↔ hashtable） |
+| 14 | `step-14-set` | Set 类型（intset / listpack ↔ hashtable） |
+| 15 | `step-15-zset` | ZSet 类型（listpack ↔ skiplist+dict） |
+| 16 | `step-16-rdb` | RDB 快照 SAVE/加载 |
+| 17 | `step-17-aof` | AOF 追加、重放、AOF 重写 |
+| 18 | `step-18-pubsub` | 发布订阅 |
+| 19 | `step-19-multi` | MULTI/EXEC/DISCARD/WATCH |
+| 20 | `step-20-evict` | zmalloc 内存统计、maxmemory、近似 LRU / LFU 淘汰 |
 
 ## 4. 设计原则
 
