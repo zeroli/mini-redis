@@ -189,6 +189,22 @@ static redisCommand redisCommandTable[] = {
     {"sunionstore", sunionstoreCommand, -3, CMD_WRITE | CMD_DENYOOM, 0, 0},
     {"sdiff", sdiffCommand, -2, CMD_READONLY, 0, 0},
     {"sdiffstore", sdiffstoreCommand, -3, CMD_WRITE | CMD_DENYOOM, 0, 0},
+    // t_zset.cpp
+    {"zadd", zaddCommand, -4, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"zincrby", zincrbyCommand, 4, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"zrem", zremCommand, -3, CMD_WRITE | CMD_FAST, 0, 0},
+    {"zcard", zcardCommand, 2, CMD_READONLY | CMD_FAST, 0, 0},
+    {"zscore", zscoreCommand, 3, CMD_READONLY | CMD_FAST, 0, 0},
+    {"zmscore", zmscoreCommand, -3, CMD_READONLY | CMD_FAST, 0, 0},
+    {"zrank", zrankCommand, 3, CMD_READONLY | CMD_FAST, 0, 0},
+    {"zrevrank", zrevrankCommand, 3, CMD_READONLY | CMD_FAST, 0, 0},
+    {"zrange", zrangeCommand, -4, CMD_READONLY, 0, 0},
+    {"zrevrange", zrevrangeCommand, -4, CMD_READONLY, 0, 0},
+    {"zrangebyscore", zrangebyscoreCommand, -4, CMD_READONLY, 0, 0},
+    {"zrevrangebyscore", zrevrangebyscoreCommand, -4, CMD_READONLY, 0, 0},
+    {"zcount", zcountCommand, 4, CMD_READONLY | CMD_FAST, 0, 0},
+    {"zpopmin", zpopminCommand, -2, CMD_WRITE | CMD_FAST, 0, 0},
+    {"zpopmax", zpopmaxCommand, -2, CMD_WRITE | CMD_FAST, 0, 0},
 };
 
 static void populateCommandTable() {

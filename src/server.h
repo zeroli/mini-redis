@@ -425,5 +425,27 @@ void sunionCommand(client* c);
 void sunionstoreCommand(client* c);
 void sdiffCommand(client* c);
 void sdiffstoreCommand(client* c);
+// t_zset.cpp
+unsigned long zsetLength(const robj* zobj);
+void zsetConvert(robj* zobj);
+int zsetScore(robj* zobj, sds ele, double* score);
+int zsetAdd(robj* zobj, double score, sds ele, int in_flags, int* out_flags, double* newscore);
+int zsetDel(robj* zobj, sds ele);
+long zsetRank(robj* zobj, sds ele, int reverse);
+void zaddCommand(client* c);
+void zincrbyCommand(client* c);
+void zremCommand(client* c);
+void zcardCommand(client* c);
+void zscoreCommand(client* c);
+void zmscoreCommand(client* c);
+void zrankCommand(client* c);
+void zrevrankCommand(client* c);
+void zrangeCommand(client* c);
+void zrevrangeCommand(client* c);
+void zrangebyscoreCommand(client* c);
+void zrevrangebyscoreCommand(client* c);
+void zcountCommand(client* c);
+void zpopminCommand(client* c);
+void zpopmaxCommand(client* c);
 
 }  // namespace mredis
