@@ -455,4 +455,30 @@ void zcountCommand(client* c);
 void zpopminCommand(client* c);
 void zpopmaxCommand(client* c);
 
+/* pubsub.cpp */
+int clientSubscriptionsCount(client* c);
+int pubsubPublishMessage(robj* channel, robj* message);
+void pubsubFreeClient(client* c);
+void subscribeCommand(client* c);
+void unsubscribeCommand(client* c);
+void psubscribeCommand(client* c);
+void punsubscribeCommand(client* c);
+void publishCommand(client* c);
+void pubsubCommand(client* c);
+
+/* multi.cpp */
+void initClientMultiState(client* c);
+void freeClientMultiState(client* c);
+void queueMultiCommand(client* c);
+void discardTransaction(client* c);
+void flagTransaction(client* c);
+void unwatchAllKeys(client* c);
+void touchWatchedKey(redisDb* db, robj* key);
+void touchAllWatchedKeysInDb(redisDb* db);
+void multiCommand(client* c);
+void execCommand(client* c);
+void discardCommand(client* c);
+void watchCommand(client* c);
+void unwatchCommand(client* c);
+
 }  // namespace mredis

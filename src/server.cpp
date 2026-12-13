@@ -216,6 +216,13 @@ static redisCommand redisCommandTable[] = {
     {"zcount", zcountCommand, 4, CMD_READONLY | CMD_FAST, 0, 0},
     {"zpopmin", zpopminCommand, -2, CMD_WRITE | CMD_FAST, 0, 0},
     {"zpopmax", zpopmaxCommand, -2, CMD_WRITE | CMD_FAST, 0, 0},
+    // pubsub.cpp
+    {"subscribe", subscribeCommand, -2, CMD_PUBSUB | CMD_ALLOW_IN_SUBSCRIBE, 0, 0},
+    {"unsubscribe", unsubscribeCommand, -1, CMD_PUBSUB | CMD_ALLOW_IN_SUBSCRIBE, 0, 0},
+    {"psubscribe", psubscribeCommand, -2, CMD_PUBSUB | CMD_ALLOW_IN_SUBSCRIBE, 0, 0},
+    {"punsubscribe", punsubscribeCommand, -1, CMD_PUBSUB | CMD_ALLOW_IN_SUBSCRIBE, 0, 0},
+    {"publish", publishCommand, 3, CMD_PUBSUB | CMD_FAST, 0, 0},
+    {"pubsub", pubsubCommand, -2, CMD_PUBSUB, 0, 0},
 };
 
 static void populateCommandTable() {
@@ -271,6 +278,14 @@ int processCommand(client* c) {
     }
     if ((c->cmd->arity > 0 && c->cmd->arity != c->argc) || (c->argc < -c->cmd->arity)) {
         addReplyErrorArity(c);
+        return C_OK;
+    }
+    // RESP2 下订阅状态的连接只能执行订阅相关命令（以及 PING/QUIT）
+    if ((c->flags & CLIENT_PUBSUB) && !(c->cmd->flags & CMD_ALLOW_IN_SUBSCRIBE)) {
+        addReplyErrorFormat(c,
+                            "Can't execute '%s': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are "
+                            "allowed in this context",
+                            c->cmd->declared_name);
         return C_OK;
     }
     call(c, CMD_CALL_FULL);
