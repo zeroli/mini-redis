@@ -369,5 +369,22 @@ void decrbyCommand(client* c);
 void incrbyfloatCommand(client* c);
 void getrangeCommand(client* c);
 void setrangeCommand(client* c);
+// t_list.cpp
+unsigned long listTypeLength(const robj* o);
+void lpushCommand(client* c);
+void rpushCommand(client* c);
+void lpushxCommand(client* c);
+void rpushxCommand(client* c);
+void lpopCommand(client* c);
+void rpopCommand(client* c);
+void llenCommand(client* c);
+void lrangeCommand(client* c);
+void lindexCommand(client* c);
+void lsetCommand(client* c);
+void lremCommand(client* c);
+void ltrimCommand(client* c);
+void linsertCommand(client* c);
+void lmoveCommand(client* c);
+void rpoplpushCommand(client* c);
 
 }  // namespace mredis

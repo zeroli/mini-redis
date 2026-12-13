@@ -142,6 +142,22 @@ static redisCommand redisCommandTable[] = {
     {"expiretime", expiretimeCommand, 2, CMD_READONLY | CMD_FAST, 0, 0},
     {"pexpiretime", pexpiretimeCommand, 2, CMD_READONLY | CMD_FAST, 0, 0},
     {"persist", persistCommand, 2, CMD_WRITE | CMD_FAST, 0, 0},
+    // t_list.cpp
+    {"lpush", lpushCommand, -3, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"rpush", rpushCommand, -3, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"lpushx", lpushxCommand, -3, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"rpushx", rpushxCommand, -3, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"lpop", lpopCommand, -2, CMD_WRITE | CMD_FAST, 0, 0},
+    {"rpop", rpopCommand, -2, CMD_WRITE | CMD_FAST, 0, 0},
+    {"llen", llenCommand, 2, CMD_READONLY | CMD_FAST, 0, 0},
+    {"lrange", lrangeCommand, 4, CMD_READONLY, 0, 0},
+    {"lindex", lindexCommand, 3, CMD_READONLY, 0, 0},
+    {"lset", lsetCommand, 4, CMD_WRITE | CMD_DENYOOM, 0, 0},
+    {"lrem", lremCommand, 4, CMD_WRITE, 0, 0},
+    {"ltrim", ltrimCommand, 4, CMD_WRITE, 0, 0},
+    {"linsert", linsertCommand, 5, CMD_WRITE | CMD_DENYOOM, 0, 0},
+    {"lmove", lmoveCommand, 5, CMD_WRITE | CMD_DENYOOM, 0, 0},
+    {"rpoplpush", rpoplpushCommand, 3, CMD_WRITE | CMD_DENYOOM, 0, 0},
 };
 
 static void populateCommandTable() {
