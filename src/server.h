@@ -386,5 +386,23 @@ void ltrimCommand(client* c);
 void linsertCommand(client* c);
 void lmoveCommand(client* c);
 void rpoplpushCommand(client* c);
+// t_hash.cpp
+unsigned long hashTypeLength(const robj* o);
+void hashTypeConvert(robj* o);
+int hashTypeSet(robj* o, sds field, sds value);
+sds hashTypeGetValue(robj* o, sds field);
+void hsetCommand(client* c);
+void hsetnxCommand(client* c);
+void hgetCommand(client* c);
+void hmgetCommand(client* c);
+void hdelCommand(client* c);
+void hlenCommand(client* c);
+void hstrlenCommand(client* c);
+void hexistsCommand(client* c);
+void hgetallCommand(client* c);
+void hkeysCommand(client* c);
+void hvalsCommand(client* c);
+void hincrbyCommand(client* c);
+void hincrbyfloatCommand(client* c);
 
 }  // namespace mredis

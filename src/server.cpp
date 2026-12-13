@@ -158,6 +158,21 @@ static redisCommand redisCommandTable[] = {
     {"linsert", linsertCommand, 5, CMD_WRITE | CMD_DENYOOM, 0, 0},
     {"lmove", lmoveCommand, 5, CMD_WRITE | CMD_DENYOOM, 0, 0},
     {"rpoplpush", rpoplpushCommand, 3, CMD_WRITE | CMD_DENYOOM, 0, 0},
+    // t_hash.cpp
+    {"hset", hsetCommand, -4, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"hmset", hsetCommand, -4, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"hsetnx", hsetnxCommand, 4, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"hget", hgetCommand, 3, CMD_READONLY | CMD_FAST, 0, 0},
+    {"hmget", hmgetCommand, -3, CMD_READONLY | CMD_FAST, 0, 0},
+    {"hdel", hdelCommand, -3, CMD_WRITE | CMD_FAST, 0, 0},
+    {"hlen", hlenCommand, 2, CMD_READONLY | CMD_FAST, 0, 0},
+    {"hstrlen", hstrlenCommand, 3, CMD_READONLY | CMD_FAST, 0, 0},
+    {"hexists", hexistsCommand, 3, CMD_READONLY | CMD_FAST, 0, 0},
+    {"hgetall", hgetallCommand, 2, CMD_READONLY, 0, 0},
+    {"hkeys", hkeysCommand, 2, CMD_READONLY, 0, 0},
+    {"hvals", hvalsCommand, 2, CMD_READONLY, 0, 0},
+    {"hincrby", hincrbyCommand, 4, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"hincrbyfloat", hincrbyfloatCommand, 4, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
 };
 
 static void populateCommandTable() {
