@@ -202,6 +202,7 @@ struct redisServer {
     long long lastsave = 0;
     int lastbgsave_status = C_OK;
     std::vector<std::pair<long long, long long>> saveparams;  // save <seconds> <changes>
+    std::string save_config;                                  // "save" 配置的原始字符串
     /* AOF */
     int aof_enabled;
     int aof_fsync;
@@ -240,6 +241,8 @@ void updateCachedTime();
 long long serverCron(aeEventLoop* el, long long id, void* clientData);
 void beforeSleep(aeEventLoop* el);
 int prepareForShutdown();
+int parseSaveParams(const char* value);
+void loadDataFromDisk();
 standardConfig* lookupConfig(const char* name);
 int configSetValue(standardConfig* cfg, const char* value, std::string& err);
 sds configGetValue(standardConfig* cfg);

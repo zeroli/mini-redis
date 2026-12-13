@@ -2,10 +2,13 @@
 #include "anet.h"  // Windows 下必须先于其它头文件包含 winsock2.h
 
 #include <cctype>
+#include <cerrno>
 #include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
+#include "rdb.h"
 #include "server.h"
 #include "version.h"
 
@@ -96,6 +99,11 @@ static redisCommand redisCommandTable[] = {
     {"quit", quitCommand, -1, CMD_FAST | CMD_ALLOW_IN_SUBSCRIBE, 0, 0},
     {"shutdown", shutdownCommand, -1, CMD_ADMIN | CMD_NO_MULTI, 0, 0},
     {"time", timeCommand, 1, CMD_FAST, 0, 0},
+    // rdb.cpp
+    {"save", saveCommand, 1, CMD_ADMIN | CMD_NO_MULTI, 0, 0},
+    {"bgsave", bgsaveCommand, -1, CMD_ADMIN, 0, 0},
+    {"lastsave", lastsaveCommand, 1, CMD_FAST, 0, 0},
+    {"debug", debugCommand, -2, CMD_ADMIN, 0, 0},
     // db.cpp
     {"del", delCommand, -2, CMD_WRITE, 0, 0},
     {"unlink", delCommand, -2, CMD_WRITE | CMD_FAST, 0, 0},
@@ -292,6 +300,14 @@ long long serverCron(aeEventLoop* el, long long, void*) {
     updateCachedTime();
     server.lruclock = LRU_CLOCK();
     databasesCron();
+    // 自动快照：满足任一 save <seconds> <changes> 条件即保存
+    for (auto& sp : server.saveparams) {
+        if (server.dirty >= sp.second && server.unixtime - server.lastsave > sp.first) {
+            serverLog(LL_NOTICE, "%lld changes in %lld seconds. Saving...", sp.second, sp.first);
+            rdbSave(rdbFullPath().c_str());
+            break;
+        }
+    }
     freeClientsInAsyncFreeQueue();
     if (server.shutdown_asap) {
         if (prepareForShutdown() == C_OK) aeStop(el);
@@ -313,6 +329,14 @@ int prepareForShutdown() {
         aeDeleteFileEvent(server.el, server.ipfd, AE_READABLE);
         anetClose(server.ipfd);
         server.ipfd = -1;
+    }
+    // 配置了 save 规则时，退出前做一次同步快照
+    if (!server.saveparams.empty()) {
+        serverLog(LL_NOTICE, "Saving the final RDB snapshot before exiting.");
+        if (rdbSave(rdbFullPath().c_str()) != C_OK) {
+            serverLog(LL_WARNING, "Error trying to save the DB, can't exit.");
+            return C_ERR;
+        }
     }
     serverLog(LL_WARNING, "Redis is now ready to exit, bye bye...");
     return C_OK;
@@ -338,7 +362,8 @@ void initServerConfig() {
     server.active_expire_enabled = 1;
     server.rdb_filename = "dump.rdb";
     server.dir = ".";
-    server.saveparams = {{3600, 1}, {300, 100}, {60, 10000}};
+    server.save_config = "3600 1 300 100 60 10000";
+    parseSaveParams(server.save_config.c_str());
     server.aof_enabled = 0;
     server.aof_fsync = 1;  // everysec
     server.aof_filename = "appendonly.aof";
@@ -373,7 +398,40 @@ void initServer() {
     server.pubsub_channels = dictCreate(&keylistDictType);
     server.pubsub_patterns = dictCreate(&keylistDictType);
     server.stat_starttime = time(nullptr);
+    server.lastsave = time(nullptr);
     server.lruclock = LRU_CLOCK();
+}
+
+// "save" 配置："<seconds> <changes> ..."，空字符串表示关闭自动快照
+int parseSaveParams(const char* value) {
+    std::vector<std::pair<long long, long long>> params;
+    std::vector<long long> nums;
+    const char* p = value;
+    while (*p) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        char* end;
+        long long v = std::strtoll(p, &end, 10);
+        if (end == p || (*end && *end != ' ')) return C_ERR;
+        nums.push_back(v);
+        p = end;
+    }
+    if (nums.size() % 2) return C_ERR;
+    for (size_t i = 0; i < nums.size(); i += 2) {
+        if (nums[i] < 1 || nums[i + 1] < 0) return C_ERR;
+        params.push_back({nums[i], nums[i + 1]});
+    }
+    server.saveparams = params;
+    return C_OK;
+}
+
+// 启动时加载持久化数据（第 17 步会优先加载 AOF）
+void loadDataFromDisk() {
+    long long start = ustime();
+    if (rdbLoad(rdbFullPath().c_str()) == C_OK)
+        serverLog(LL_NOTICE, "DB loaded from disk: %.3f seconds", (double)(ustime() - start) / 1000000);
+    else if (errno != ENOENT)
+        serverLog(LL_WARNING, "Fatal error loading the DB. Exiting.");
 }
 
 int listenToPort() {
@@ -413,6 +471,7 @@ static standardConfig configs[] = {
     {"zset-max-listpack-value", CFG_LL, &server.zset_max_listpack_value, 0, LLONG_MAX, nullptr},
     {"dir", CFG_STRING, &server.dir, 0, 0, nullptr},
     {"dbfilename", CFG_STRING, &server.rdb_filename, 0, 0, nullptr},
+    {"save", CFG_STRING, &server.save_config, 0, 0, nullptr},
     {"active-expire-enabled", CFG_BOOL, &server.active_expire_enabled, 0, 1, nullptr},
 };
 
@@ -426,6 +485,10 @@ int configSetValue(standardConfig* cfg, const char* value, std::string& err) {
     long long ll;
     switch (cfg->type) {
     case CFG_STRING:
+        if (cfg->ptr == &server.save_config && parseSaveParams(value) != C_OK) {
+            err = "Invalid save parameters";
+            return C_ERR;
+        }
         *(std::string*)cfg->ptr = value;
         return C_OK;
     case CFG_BOOL:
@@ -582,6 +645,14 @@ static sds genRedisInfoString(const char* section) {
         if (sections++) info = sdscat(info, "\r\n");
         info = sdscatprintf(info, "# Clients\r\nconnected_clients:%lu\r\nmaxclients:%d\r\n",
                             listLength(server.clients), server.maxclients);
+    }
+    if (want("persistence")) {
+        if (sections++) info = sdscat(info, "\r\n");
+        info = sdscatprintf(info,
+                            "# Persistence\r\nloading:%d\r\nrdb_changes_since_last_save:%lld\r\n"
+                            "rdb_last_save_time:%lld\r\nrdb_last_bgsave_status:%s\r\n",
+                            server.loading, server.dirty, (long long)server.lastsave,
+                            server.lastbgsave_status == C_OK ? "ok" : "err");
     }
     if (want("stats")) {
         if (sections++) info = sdscat(info, "\r\n");
