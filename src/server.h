@@ -311,6 +311,19 @@ int expireIfNeeded(redisDb* db, robj* key);
 int keyIsExpired(redisDb* db, robj* key);
 void activeExpireCycle();
 void deleteExpiredKeyAndPropagate(redisDb* db, robj* keyobj);
+#define UNIT_SECONDS 0
+#define UNIT_MILLISECONDS 1
+void expireGenericCommand(client* c, long long basetime, int unit);
+void expireCommand(client* c);
+void pexpireCommand(client* c);
+void expireatCommand(client* c);
+void pexpireatCommand(client* c);
+void ttlCommand(client* c);
+void pttlCommand(client* c);
+void expiretimeCommand(client* c);
+void pexpiretimeCommand(client* c);
+void persistCommand(client* c);
+void getexCommand(client* c);
 
 /* ------------------------- 命令实现 ------------------------- */
 void pingCommand(client* c);

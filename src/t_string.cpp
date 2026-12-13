@@ -1,5 +1,6 @@
 // t_string：字符串类型命令（对应 Redis t_string.c）
 #include <cmath>
+#include <climits>
 #include <cstring>
 
 #include "server.h"
@@ -9,8 +10,13 @@ namespace mredis {
 #define OBJ_NO_FLAGS 0
 #define OBJ_SET_NX (1 << 0)
 #define OBJ_SET_XX (1 << 1)
+#define OBJ_EX (1 << 2)
+#define OBJ_PX (1 << 3)
 #define OBJ_KEEPTTL (1 << 4)
 #define OBJ_SET_GET (1 << 5)
+#define OBJ_EXAT (1 << 6)
+#define OBJ_PXAT (1 << 7)
+#define OBJ_PERSIST (1 << 8)
 
 static int checkStringLength(client* c, long long size) {
     if (size > 512LL * 1024 * 1024) {
@@ -29,8 +35,27 @@ static int getGenericCommand(client* c) {
     return C_OK;
 }
 
-// SET 的核心逻辑；第 11 步会在这里加入 expire 参数
-static void setGenericCommand(client* c, int flags, robj* key, robj* val, robj* ok_reply, robj* abort_reply) {
+// 把 EX/PX/EXAT/PXAT 的参数换算为绝对毫秒时间
+static int getExpireMillisecondsOrReply(client* c, robj* expire, int flags, int unit, long long* milliseconds) {
+    if (getLongLongFromObjectOrReply(c, expire, milliseconds, nullptr) != C_OK) return C_ERR;
+    if (*milliseconds <= 0 || (unit == UNIT_SECONDS && *milliseconds > LLONG_MAX / 1000)) {
+        addReplyErrorFormat(c, "invalid expire time in '%s' command", c->cmd->declared_name);
+        return C_ERR;
+    }
+    if (unit == UNIT_SECONDS) *milliseconds *= 1000;
+    if (flags & (OBJ_PX | OBJ_EX)) *milliseconds += mstime();
+    if (*milliseconds <= 0) {
+        addReplyErrorFormat(c, "invalid expire time in '%s' command", c->cmd->declared_name);
+        return C_ERR;
+    }
+    return C_OK;
+}
+
+// SET 的核心逻辑：NX/XX 条件、GET 返回旧值、可选过期时间
+static void setGenericCommand(client* c, int flags, robj* key, robj* val, robj* expire, int unit, robj* ok_reply,
+                              robj* abort_reply) {
+    long long milliseconds = 0;
+    if (expire && getExpireMillisecondsOrReply(c, expire, flags, unit, &milliseconds) != C_OK) return;
     if (flags & OBJ_SET_GET) {
         if (getGenericCommand(c) == C_ERR) return;
     }
@@ -41,31 +66,111 @@ static void setGenericCommand(client* c, int flags, robj* key, robj* val, robj* 
     }
     setKey(c, c->db, key, val, (flags & OBJ_KEEPTTL) ? SETKEY_KEEPTTL : 0);
     server.dirty++;
+    if (expire) {
+        setExpire(c, c->db, key, milliseconds);
+        // 传播时把相对时间改写为绝对时间：SET key val PXAT <ms>（AOF 重放结果确定）
+        robj* ms = createStringObjectFromLongLong(milliseconds);
+        robj* pxat = createStringObject("PXAT", 4);
+        rewriteClientCommandVector(c, 5, shared.set, key, val, pxat, ms);
+        decrRefCount(ms);
+        decrRefCount(pxat);
+    }
     if (!(flags & OBJ_SET_GET)) addReply(c, ok_reply ? ok_reply : shared.ok);
 }
 
-// SET key value [NX|XX] [GET] [KEEPTTL]
+// SET key value [NX|XX] [GET] [EX s|PX ms|EXAT ts|PXAT ms-ts|KEEPTTL]
 void setCommand(client* c) {
     int flags = OBJ_NO_FLAGS;
+    int unit = UNIT_SECONDS;
+    robj* expire = nullptr;
     for (int j = 3; j < c->argc; j++) {
         sds a = (sds)c->argv[j]->ptr;
+        robj* next = (j == c->argc - 1) ? nullptr : c->argv[j + 1];
+        const int expflags = OBJ_EX | OBJ_PX | OBJ_EXAT | OBJ_PXAT | OBJ_KEEPTTL;
         if (!strcasecmp(a, "nx") && !(flags & OBJ_SET_XX)) flags |= OBJ_SET_NX;
         else if (!strcasecmp(a, "xx") && !(flags & OBJ_SET_NX)) flags |= OBJ_SET_XX;
         else if (!strcasecmp(a, "get")) flags |= OBJ_SET_GET;
-        else if (!strcasecmp(a, "keepttl")) flags |= OBJ_KEEPTTL;
-        else {
+        else if (!strcasecmp(a, "keepttl") && !(flags & expflags)) flags |= OBJ_KEEPTTL;
+        else if (!strcasecmp(a, "ex") && !(flags & expflags) && next) {
+            flags |= OBJ_EX;
+            expire = next;
+            j++;
+        } else if (!strcasecmp(a, "px") && !(flags & expflags) && next) {
+            flags |= OBJ_PX;
+            unit = UNIT_MILLISECONDS;
+            expire = next;
+            j++;
+        } else if (!strcasecmp(a, "exat") && !(flags & expflags) && next) {
+            flags |= OBJ_EXAT;
+            expire = next;
+            j++;
+        } else if (!strcasecmp(a, "pxat") && !(flags & expflags) && next) {
+            flags |= OBJ_PXAT;
+            unit = UNIT_MILLISECONDS;
+            expire = next;
+            j++;
+        } else {
             addReply(c, shared.syntaxerr);
             return;
         }
     }
     // 尝试把值编码为 INT / EMBSTR 以节省内存
     c->argv[2] = tryObjectEncoding(c->argv[2]);
-    setGenericCommand(c, flags, c->argv[1], c->argv[2], nullptr, nullptr);
+    setGenericCommand(c, flags, c->argv[1], c->argv[2], expire, unit, nullptr, nullptr);
 }
 
 void setnxCommand(client* c) {
     c->argv[2] = tryObjectEncoding(c->argv[2]);
-    setGenericCommand(c, OBJ_SET_NX, c->argv[1], c->argv[2], shared.cone, shared.czero);
+    setGenericCommand(c, OBJ_SET_NX, c->argv[1], c->argv[2], nullptr, 0, shared.cone, shared.czero);
+}
+
+void setexCommand(client* c) {
+    c->argv[3] = tryObjectEncoding(c->argv[3]);
+    setGenericCommand(c, OBJ_EX, c->argv[1], c->argv[3], c->argv[2], UNIT_SECONDS, nullptr, nullptr);
+}
+
+void psetexCommand(client* c) {
+    c->argv[3] = tryObjectEncoding(c->argv[3]);
+    setGenericCommand(c, OBJ_PX, c->argv[1], c->argv[3], c->argv[2], UNIT_MILLISECONDS, nullptr, nullptr);
+}
+
+// GETEX key [EX s|PX ms|EXAT ts|PXAT ms-ts|PERSIST]
+void getexCommand(client* c) {
+    int flags = OBJ_NO_FLAGS, unit = UNIT_SECONDS;
+    robj* expire = nullptr;
+    for (int j = 2; j < c->argc; j++) {
+        sds a = (sds)c->argv[j]->ptr;
+        robj* next = (j == c->argc - 1) ? nullptr : c->argv[j + 1];
+        if (flags != OBJ_NO_FLAGS) {
+            addReply(c, shared.syntaxerr);
+            return;
+        }
+        if (!strcasecmp(a, "persist")) flags = OBJ_PERSIST;
+        else if (!strcasecmp(a, "ex") && next) flags = OBJ_EX;
+        else if (!strcasecmp(a, "px") && next) flags = OBJ_PX, unit = UNIT_MILLISECONDS;
+        else if (!strcasecmp(a, "exat") && next) flags = OBJ_EXAT;
+        else if (!strcasecmp(a, "pxat") && next) flags = OBJ_PXAT, unit = UNIT_MILLISECONDS;
+        else {
+            addReply(c, shared.syntaxerr);
+            return;
+        }
+        if (flags != OBJ_PERSIST) expire = c->argv[++j];
+    }
+    robj* o = lookupKeyReadOrReply(c, c->argv[1], shared.null_bulk);
+    if (!o || checkType(c, o, OBJ_STRING)) return;
+    long long milliseconds = 0;
+    if (expire && getExpireMillisecondsOrReply(c, expire, flags, unit, &milliseconds) != C_OK) return;
+    addReplyBulk(c, o);
+    if (expire) {
+        setExpire(c, c->db, c->argv[1], milliseconds);
+        signalModifiedKey(c, c->db, c->argv[1]);
+        server.dirty++;
+    } else if (flags & OBJ_PERSIST) {
+        if (removeExpire(c->db, c->argv[1])) {
+            signalModifiedKey(c, c->db, c->argv[1]);
+            server.dirty++;
+        }
+    }
 }
 
 void getCommand(client* c) { getGenericCommand(c); }

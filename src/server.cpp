@@ -129,6 +129,19 @@ static redisCommand redisCommandTable[] = {
     {"incrbyfloat", incrbyfloatCommand, 3, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
     {"getrange", getrangeCommand, 4, CMD_READONLY, 0, 0},
     {"setrange", setrangeCommand, 4, CMD_WRITE | CMD_DENYOOM, 0, 0},
+    {"setex", setexCommand, 4, CMD_WRITE | CMD_DENYOOM, 0, 0},
+    {"psetex", psetexCommand, 4, CMD_WRITE | CMD_DENYOOM, 0, 0},
+    {"getex", getexCommand, -2, CMD_WRITE | CMD_FAST, 0, 0},
+    // expire.cpp
+    {"expire", expireCommand, -3, CMD_WRITE | CMD_FAST, 0, 0},
+    {"pexpire", pexpireCommand, -3, CMD_WRITE | CMD_FAST, 0, 0},
+    {"expireat", expireatCommand, -3, CMD_WRITE | CMD_FAST, 0, 0},
+    {"pexpireat", pexpireatCommand, -3, CMD_WRITE | CMD_FAST, 0, 0},
+    {"ttl", ttlCommand, 2, CMD_READONLY | CMD_FAST, 0, 0},
+    {"pttl", pttlCommand, 2, CMD_READONLY | CMD_FAST, 0, 0},
+    {"expiretime", expiretimeCommand, 2, CMD_READONLY | CMD_FAST, 0, 0},
+    {"pexpiretime", pexpiretimeCommand, 2, CMD_READONLY | CMD_FAST, 0, 0},
+    {"persist", persistCommand, 2, CMD_WRITE | CMD_FAST, 0, 0},
 };
 
 static void populateCommandTable() {
@@ -199,6 +212,8 @@ void updateCachedTime() {
 
 // 渐进式 rehash 之外，cron 还要主动帮“没有访问流量”的字典完成 rehash，并在过空时缩容
 static void databasesCron() {
+    // 定期删除过期键（主动过期），可以用 CONFIG SET active-expire-enabled no 关闭以观察惰性删除
+    if (server.active_expire_enabled) activeExpireCycle();
     for (int j = 0; j < server.dbnum; j++) {
         redisDb* db = &server.db[j];
         dict* ds[2] = {db->dict, db->expires};
@@ -335,6 +350,7 @@ static standardConfig configs[] = {
     {"zset-max-listpack-value", CFG_LL, &server.zset_max_listpack_value, 0, LLONG_MAX, nullptr},
     {"dir", CFG_STRING, &server.dir, 0, 0, nullptr},
     {"dbfilename", CFG_STRING, &server.rdb_filename, 0, 0, nullptr},
+    {"active-expire-enabled", CFG_BOOL, &server.active_expire_enabled, 0, 1, nullptr},
 };
 
 standardConfig* lookupConfig(const char* name) {

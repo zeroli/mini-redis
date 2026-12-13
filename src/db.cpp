@@ -11,6 +11,8 @@ static inline sds keySds(robj* key) { return (sds)key->ptr; }  // 命令参数�
 
 // 查找键。读写都会更新对象的 LRU 时钟，这是近似 LRU 淘汰的数据来源（第 20 步）
 robj* lookupKey(redisDb* db, robj* key, int flags) {
+    // 惰性删除：任何访问之前先检查是否已过期
+    if (expireIfNeeded(db, key)) return nullptr;
     dictEntry* de = dictFind(db->dict, key->ptr);
     if (!de) return nullptr;
     robj* val = (robj*)dictGetVal(de);
@@ -74,10 +76,19 @@ int dbDelete(redisDb* db, robj* key) {
 }
 
 robj* dbRandomKey(redisDb* db) {
-    dictEntry* de = dictGetRandomKey(db->dict);
-    if (!de) return nullptr;
-    sds key = (sds)dictGetKey(de);
-    return createStringObject(key, sdslen(key));
+    int maxtries = 100;
+    while (true) {
+        dictEntry* de = dictGetRandomKey(db->dict);
+        if (!de) return nullptr;
+        sds key = (sds)dictGetKey(de);
+        robj* keyobj = createStringObject(key, sdslen(key));
+        // 抽到已过期的键就删除后重抽；全部都带 TTL 时限制尝试次数，避免死循环
+        if (dictSize(db->expires) && maxtries-- > 0 && expireIfNeeded(db, keyobj)) {
+            decrRefCount(keyobj);
+            continue;
+        }
+        return keyobj;
+    }
 }
 
 // APPEND/SETRANGE 需要原地修改字符串：若被共享或不是 raw 编码，先复制一个独占的 raw 对象
@@ -248,6 +259,10 @@ void keysCommand(client* c) {
     while ((de = dictNext(di))) {
         sds key = (sds)dictGetKey(de);
         if (allkeys || stringmatchlen(pattern, plen, key, (int)sdslen(key), 0)) {
+            robj* keyobj = createStringObject(key, sdslen(key));
+            bool expired = keyIsExpired(c->db, keyobj);
+            decrRefCount(keyobj);
+            if (expired) continue;  // KEYS 只跳过过期键，不删除
             addReplyBulkCBuffer(c, key, sdslen(key));
             numkeys++;
         }
