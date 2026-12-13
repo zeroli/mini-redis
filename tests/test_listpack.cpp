@@ -36,7 +36,7 @@ TEST(listpack, append_iterate_both_ways) {
 
 TEST(listpack, integers_are_compact) {
     unsigned char* lp = lpNew(0);
-    lp = app(lp, "100");  // 7bit uint: 1 å­—èŠ‚ç¼–ç  + 1 å­—èŠ‚ backlen
+    lp = app(lp, "100");  // 7bit uint: 1 字节编码 + 1 字节 backlen
     EXPECT_EQ(lpBytes(lp), (size_t)LP_HDR_SIZE + 1 + 2);
     unsigned int slen;
     long long v;
@@ -69,10 +69,10 @@ TEST(listpack, insert_replace_delete_seek) {
 }
 
 TEST(listpack, find_with_skip) {
-    // æ¨¡æ‹Ÿ Hashï¼šfield1 value1 field2 value2 ...ï¼ŒæŸ¥æ‰¾ field æ—¶è·³è¿‡ value
+    // 模拟 Hash：field1 value1 field2 value2 ...，查找 field 时跳过 value
     unsigned char* lp = lpNew(0);
     lp = app(lp, "name");
-    lp = app(lp, "age");  // value æ°å¥½ç­‰äºŽä¸‹ä¸€ä¸ª field å
+    lp = app(lp, "age");  // value 恰好等于下一个 field 名
     lp = app(lp, "age");
     lp = app(lp, "30");
     unsigned char* p = lpFind(lp, lpFirst(lp), (const unsigned char*)"age", 3, 1);
