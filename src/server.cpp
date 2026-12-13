@@ -12,6 +12,7 @@
 #include "rdb.h"
 #include "server.h"
 #include "version.h"
+#include "zmalloc.h"
 
 namespace mredis {
 
@@ -298,6 +299,15 @@ int processCommand(client* c) {
                             c->cmd->declared_name);
         return C_OK;
     }
+    // 内存超限：先尝试淘汰；淘汰不动时拒绝可能增加内存的命令（读命令、DEL 等仍可执行，用来自救）
+    if (server.maxmemory && !server.loading) {
+        int out_of_memory = performEvictions() == EVICT_FAIL;
+        if (out_of_memory && (c->cmd->flags & CMD_DENYOOM)) {
+            flagTransaction(c);
+            addReply(c, shared.oomerr);
+            return C_OK;
+        }
+    }
     // MULTI 上下文：除了控制事务本身的几条命令，其余一律入队而不执行
     if (c->flags & CLIENT_MULTI) {
         auto p = c->cmd->proc;
@@ -342,6 +352,7 @@ static void databasesCron() {
 long long serverCron(aeEventLoop* el, long long, void*) {
     updateCachedTime();
     server.lruclock = LRU_CLOCK();
+    if (zmalloc_used_memory() > server.stat_peak_memory) server.stat_peak_memory = zmalloc_used_memory();
     databasesCron();
     // 自动快照：满足任一 save <seconds> <changes> 条件即保存
     for (auto& sp : server.saveparams) {
@@ -420,7 +431,7 @@ void initServerConfig() {
     server.aof_rewrite_perc = 100;
     server.aof_rewrite_min_size = 64 * 1024 * 1024;
     server.maxmemory = 0;
-    server.maxmemory_policy = 0;
+    server.maxmemory_policy = MAXMEMORY_NO_EVICTION;
     server.maxmemory_samples = 5;
     server.lfu_log_factor = 10;
     server.lfu_decay_time = 1;
@@ -513,6 +524,35 @@ static configEnum loglevelEnum[] = {
     {"debug", LL_DEBUG}, {"verbose", LL_VERBOSE}, {"notice", LL_NOTICE}, {"warning", LL_WARNING}, {nullptr, 0}};
 static configEnum aofFsyncEnum[] = {
     {"no", AOF_FSYNC_NO}, {"everysec", AOF_FSYNC_EVERYSEC}, {"always", AOF_FSYNC_ALWAYS}, {nullptr, 0}};
+static configEnum maxmemoryPolicyEnum[] = {{"volatile-lru", MAXMEMORY_VOLATILE_LRU},
+                                           {"volatile-lfu", MAXMEMORY_VOLATILE_LFU},
+                                           {"volatile-random", MAXMEMORY_VOLATILE_RANDOM},
+                                           {"volatile-ttl", MAXMEMORY_VOLATILE_TTL},
+                                           {"allkeys-lru", MAXMEMORY_ALLKEYS_LRU},
+                                           {"allkeys-lfu", MAXMEMORY_ALLKEYS_LFU},
+                                           {"allkeys-random", MAXMEMORY_ALLKEYS_RANDOM},
+                                           {"noeviction", MAXMEMORY_NO_EVICTION},
+                                           {nullptr, 0}};
+
+// 解析带单位的内存大小："100mb"、"1gb"、"512k"（k=1000，kb=1024，与 Redis memtoll 一致）
+static bool memtoll(const char* p, long long* out) {
+    char* end;
+    long long v = strtoll(p, &end, 10);
+    if (end == p) return false;
+    long long mul = 1;
+    if (*end) {
+        if (!strcasecmp(end, "b")) mul = 1;
+        else if (!strcasecmp(end, "k")) mul = 1000;
+        else if (!strcasecmp(end, "kb")) mul = 1024;
+        else if (!strcasecmp(end, "m")) mul = 1000LL * 1000;
+        else if (!strcasecmp(end, "mb")) mul = 1024LL * 1024;
+        else if (!strcasecmp(end, "g")) mul = 1000LL * 1000 * 1000;
+        else if (!strcasecmp(end, "gb")) mul = 1024LL * 1024 * 1024;
+        else return false;
+    }
+    *out = v * mul;
+    return true;
+}
 
 // 每项配置描述其类型和存储位置，CONFIG GET/SET 与命令行参数共用同一张表（Redis 7 config.c 的思路）
 static standardConfig configs[] = {
@@ -539,6 +579,11 @@ static standardConfig configs[] = {
     {"appendfilename", CFG_STRING, &server.aof_filename, 0, 0, nullptr},
     {"auto-aof-rewrite-percentage", CFG_INT, &server.aof_rewrite_perc, 0, INT_MAX, nullptr},
     {"auto-aof-rewrite-min-size", CFG_LL, &server.aof_rewrite_min_size, 0, LLONG_MAX, nullptr},
+    {"maxmemory", CFG_LL, &server.maxmemory, 0, LLONG_MAX, nullptr},
+    {"maxmemory-policy", CFG_ENUM, &server.maxmemory_policy, 0, 0, maxmemoryPolicyEnum},
+    {"maxmemory-samples", CFG_INT, &server.maxmemory_samples, 1, 64, nullptr},
+    {"lfu-log-factor", CFG_INT, &server.lfu_log_factor, 0, INT_MAX, nullptr},
+    {"lfu-decay-time", CFG_INT, &server.lfu_decay_time, 0, INT_MAX, nullptr},
 };
 
 standardConfig* lookupConfig(const char* name) {
@@ -584,7 +629,7 @@ int configSetValue(standardConfig* cfg, const char* value, std::string& err) {
         err = "argument(s) must be one of the following: ...";
         return C_ERR;
     default:
-        if (!string2ll(value, strlen(value), &ll)) {
+        if (!string2ll(value, strlen(value), &ll) && !(cfg->ptr == &server.maxmemory && memtoll(value, &ll))) {
             err = "argument couldn't be parsed into an integer";
             return C_ERR;
         }
@@ -595,6 +640,13 @@ int configSetValue(standardConfig* cfg, const char* value, std::string& err) {
         }
         if (cfg->type == CFG_INT) *(int*)cfg->ptr = (int)ll;
         else *(long long*)cfg->ptr = ll;
+        // 调小 maxmemory 时立即淘汰，而不是等下一条命令
+        if (cfg->ptr == &server.maxmemory && server.db) {
+            if (server.maxmemory && (size_t)server.maxmemory < zmalloc_used_memory())
+                serverLog(LL_WARNING, "WARNING: the new maxmemory value set via CONFIG SET is smaller than the "
+                                      "current memory usage. This will result in key eviction.");
+            performEvictions();
+        }
         return C_OK;
     }
 }
@@ -703,6 +755,15 @@ void commandCommand(client* c) {
     addReplyErrorFormat(c, "unknown subcommand '%s'", (sds)c->argv[1]->ptr);
 }
 
+// 1048576 → "1.00M"
+static void bytesToHuman(char* buf, size_t len, size_t n) {
+    double d = (double)n;
+    if (n < 1024) snprintf(buf, len, "%zuB", n);
+    else if (n < 1024 * 1024) snprintf(buf, len, "%.2fK", d / 1024);
+    else if (n < 1024ULL * 1024 * 1024) snprintf(buf, len, "%.2fM", d / (1024 * 1024));
+    else snprintf(buf, len, "%.2fG", d / (1024.0 * 1024 * 1024));
+}
+
 static sds genRedisInfoString(const char* section) {
     bool all = !strcasecmp(section, "all") || !strcasecmp(section, "default") || !strcasecmp(section, "everything");
     sds info = sdsempty();
@@ -720,6 +781,24 @@ static sds genRedisInfoString(const char* section) {
         if (sections++) info = sdscat(info, "\r\n");
         info = sdscatprintf(info, "# Clients\r\nconnected_clients:%lu\r\nmaxclients:%d\r\n",
                             listLength(server.clients), server.maxclients);
+    }
+    if (want("memory")) {
+        if (sections++) info = sdscat(info, "\r\n");
+        size_t used = zmalloc_used_memory();
+        if (used > server.stat_peak_memory) server.stat_peak_memory = used;
+        char hused[32], hpeak[32], hmax[32];
+        bytesToHuman(hused, sizeof(hused), used);
+        bytesToHuman(hpeak, sizeof(hpeak), server.stat_peak_memory);
+        bytesToHuman(hmax, sizeof(hmax), (size_t)server.maxmemory);
+        const char* policy = "";
+        for (const configEnum* e = maxmemoryPolicyEnum; e->name; e++)
+            if (e->val == server.maxmemory_policy) policy = e->name;
+        info = sdscatprintf(info,
+                            "# Memory\r\nused_memory:%zu\r\nused_memory_human:%s\r\nused_memory_peak:%zu\r\n"
+                            "used_memory_peak_human:%s\r\nmaxmemory:%lld\r\nmaxmemory_human:%s\r\n"
+                            "maxmemory_policy:%s\r\nmem_not_counted_for_evict:%zu\r\n",
+                            used, hused, server.stat_peak_memory, hpeak, server.maxmemory, hmax, policy,
+                            freeMemoryGetNotCountedMemory());
     }
     if (want("persistence")) {
         if (sections++) info = sdscat(info, "\r\n");

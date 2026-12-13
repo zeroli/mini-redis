@@ -67,6 +67,23 @@ namespace mredis {
 #define LOOKUP_NOTOUCH (1 << 0)  // 不更新 LRU（OBJECT IDLETIME 等）
 #define LOOKUP_WRITE (1 << 3)
 
+/* maxmemory 策略：高 8 位区分具体策略，低位是可组合的特征标志（与 Redis 编码一致） */
+#define MAXMEMORY_FLAG_LRU (1 << 0)
+#define MAXMEMORY_FLAG_LFU (1 << 1)
+#define MAXMEMORY_FLAG_ALLKEYS (1 << 2)
+#define MAXMEMORY_VOLATILE_LRU ((0 << 8) | MAXMEMORY_FLAG_LRU)
+#define MAXMEMORY_VOLATILE_LFU ((1 << 8) | MAXMEMORY_FLAG_LFU)
+#define MAXMEMORY_VOLATILE_TTL (2 << 8)
+#define MAXMEMORY_VOLATILE_RANDOM (3 << 8)
+#define MAXMEMORY_ALLKEYS_LRU ((4 << 8) | MAXMEMORY_FLAG_LRU | MAXMEMORY_FLAG_ALLKEYS)
+#define MAXMEMORY_ALLKEYS_LFU ((5 << 8) | MAXMEMORY_FLAG_LFU | MAXMEMORY_FLAG_ALLKEYS)
+#define MAXMEMORY_ALLKEYS_RANDOM ((6 << 8) | MAXMEMORY_FLAG_ALLKEYS)
+#define MAXMEMORY_NO_EVICTION (7 << 8)
+
+#define EVICT_OK 0
+#define EVICT_FAIL 1
+#define LFU_INIT_VAL 5
+
 struct client;
 using redisCommandProc = void(client* c);
 
@@ -177,6 +194,7 @@ struct redisServer {
     long long stat_numconnections = 0;
     long long stat_expiredkeys = 0;
     long long stat_evictedkeys = 0;
+    size_t stat_peak_memory = 0;  // used_memory 历史峰值
     long long stat_keyspace_hits = 0;
     long long stat_keyspace_misses = 0;
     long long stat_rejected_conn = 0;
@@ -480,5 +498,12 @@ void execCommand(client* c);
 void discardCommand(client* c);
 void watchCommand(client* c);
 void unwatchCommand(client* c);
+
+/* evict.cpp */
+void updateKeyAccess(robj* o);
+unsigned long long estimateObjectIdleTime(robj* o);  // 毫秒
+unsigned long LFUDecrAndReturn(robj* o);
+size_t freeMemoryGetNotCountedMemory();
+int performEvictions();
 
 }  // namespace mredis

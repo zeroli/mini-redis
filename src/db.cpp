@@ -16,7 +16,7 @@ robj* lookupKey(redisDb* db, robj* key, int flags) {
     dictEntry* de = dictFind(db->dict, key->ptr);
     if (!de) return nullptr;
     robj* val = (robj*)dictGetVal(de);
-    if (!(flags & LOOKUP_NOTOUCH)) val->lru = LRU_CLOCK();
+    if (!(flags & LOOKUP_NOTOUCH)) updateKeyAccess(val);
     return val;
 }
 
@@ -417,11 +417,18 @@ void objectCommand(client* c) {
     } else if (!strcasecmp(sub, "refcount")) {
         addReplyLongLong(c, o->refcount);
     } else if (!strcasecmp(sub, "idletime")) {
-        unsigned int now = LRU_CLOCK();
-        unsigned int idle = now >= o->lru ? now - o->lru : (LRU_CLOCK_MAX - o->lru) + now;
-        addReplyLongLong(c, (long long)idle * LRU_CLOCK_RESOLUTION / 1000);
+        if (server.maxmemory_policy & MAXMEMORY_FLAG_LFU) {
+            addReplyError(c, "An LFU maxmemory policy is selected, idle time not tracked.");
+            return;
+        }
+        addReplyLongLong(c, (long long)(estimateObjectIdleTime(o) / 1000));
     } else if (!strcasecmp(sub, "freq")) {
-        addReplyLongLong(c, o->lru & 255);
+        if (!(server.maxmemory_policy & MAXMEMORY_FLAG_LFU)) {
+            addReplyError(c, "An LFU maxmemory policy is not selected, access frequency not tracked.");
+            return;
+        }
+        // 读取前先按时间衰减，和 Redis 一致
+        addReplyLongLong(c, LFUDecrAndReturn(o));
     } else {
         addReplyErrorFormat(c, "unknown subcommand '%s'", sub);
     }

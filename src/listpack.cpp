@@ -1,3 +1,4 @@
+#include "zmalloc.h"
 #include "listpack.h"
 
 #include <cassert>
@@ -41,14 +42,14 @@ static void lpSetNumElements(unsigned char* lp, uint32_t v) {
 }
 
 unsigned char* lpNew(size_t capacity) {
-    unsigned char* lp = (unsigned char*)std::malloc(capacity > LP_HDR_SIZE + 1 ? capacity : LP_HDR_SIZE + 1);
+    unsigned char* lp = (unsigned char*)zmalloc(capacity > LP_HDR_SIZE + 1 ? capacity : LP_HDR_SIZE + 1);
     lpSetTotalBytes(lp, LP_HDR_SIZE + 1);
     lpSetNumElements(lp, 0);
     lp[LP_HDR_SIZE] = LP_EOF;
     return lp;
 }
 
-void lpFree(unsigned char* lp) { std::free(lp); }
+void lpFree(unsigned char* lp) { zfree(lp); }
 size_t lpBytes(unsigned char* lp) { return lpGetTotalBytes(lp); }
 
 /* ------------------------- backlen 编码 ------------------------- */
@@ -325,9 +326,9 @@ static unsigned char* lpInsertRaw(unsigned char* lp, const unsigned char* entbuf
     uint32_t old_total = lpGetTotalBytes(lp);
     uint32_t replaced = (where == LP_REPLACE) ? lpEntrySize(p) : 0;
     uint32_t new_total = old_total + entlen - replaced;
-    if (new_total > old_total) lp = (unsigned char*)std::realloc(lp, new_total);
+    if (new_total > old_total) lp = (unsigned char*)zrealloc(lp, new_total);
     std::memmove(lp + poff + entlen, lp + poff + replaced, old_total - poff - replaced);
-    if (new_total < old_total) lp = (unsigned char*)std::realloc(lp, new_total);
+    if (new_total < old_total) lp = (unsigned char*)zrealloc(lp, new_total);
     if (entbuf) std::memcpy(lp + poff, entbuf, entlen);
     lpSetTotalBytes(lp, new_total);
     uint32_t num = lpGetNumElements(lp);
@@ -351,7 +352,7 @@ static unsigned char* lpEncodeEntry(const unsigned char* s, uint32_t slen, uint3
         enclen = lpEncodeInt(buf, v);
     } else {
         size_t need = 5 + (size_t)slen + 5;
-        buf = need <= 64 ? small : (unsigned char*)std::malloc(need);
+        buf = need <= 64 ? small : (unsigned char*)zmalloc(need);
         enclen = lpEncodeStrHeader(buf, slen);
         std::memcpy(buf + enclen, s, slen);
         enclen += slen;
@@ -366,7 +367,7 @@ unsigned char* lpInsertString(unsigned char* lp, const unsigned char* s, uint32_
     uint32_t len;
     unsigned char* buf = lpEncodeEntry(s, slen, &len, small);
     lp = lpInsertRaw(lp, buf, len, p, where, newp);
-    if (buf != small) std::free(buf);
+    if (buf != small) zfree(buf);
     return lp;
 }
 

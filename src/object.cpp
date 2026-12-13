@@ -1,3 +1,4 @@
+#include "zmalloc.h"
 #include "object.h"
 
 #include <cctype>
@@ -19,12 +20,12 @@ robj* shared_integers[OBJ_SHARED_INTEGERS];
 unsigned int LRU_CLOCK() { return (unsigned int)((mstime() / LRU_CLOCK_RESOLUTION) & LRU_CLOCK_MAX); }
 
 robj* createObject(int type, void* ptr) {
-    robj* o = (robj*)std::malloc(sizeof(robj));
+    robj* o = (robj*)zmalloc(sizeof(robj));
     o->type = type;
     o->encoding = OBJ_ENCODING_RAW;
     o->ptr = ptr;
     o->refcount = 1;
-    o->lru = LRU_CLOCK();
+    o->lru = objectInitialLru();
     return o;
 }
 
@@ -47,13 +48,13 @@ robj* createRawStringObject(const char* ptr, size_t len) { return createObject(O
 // embstr：一次 malloc 同时容纳 robj、sdshdr8 与字符串内容，缓存友好、少一次分配。
 // 它是只读的：任何修改（APPEND/SETRANGE）都会先转换为 raw。
 robj* createEmbeddedStringObject(const char* ptr, size_t len) {
-    robj* o = (robj*)std::malloc(sizeof(robj) + sizeof(sdshdr8) + len + 1);
+    robj* o = (robj*)zmalloc(sizeof(robj) + sizeof(sdshdr8) + len + 1);
     sdshdr8* sh = (sdshdr8*)(o + 1);
     o->type = OBJ_STRING;
     o->encoding = OBJ_ENCODING_EMBSTR;
     o->ptr = sh + 1;
     o->refcount = 1;
-    o->lru = LRU_CLOCK();
+    o->lru = objectInitialLru();
     sh->len = (uint8_t)len;
     sh->alloc = (uint8_t)len;
     sh->flags = SDS_TYPE_8;
@@ -127,7 +128,7 @@ robj* createHashObject() {
 }
 
 robj* createZsetObject() {
-    zset* zs = (zset*)std::malloc(sizeof(zset));
+    zset* zs = (zset*)zmalloc(sizeof(zset));
     zs->d = dictCreate(&zsetDictType);
     zs->zsl = zslCreate();
     robj* o = createObject(OBJ_ZSET, zs);
@@ -165,7 +166,7 @@ static void freeZsetObject(robj* o) {
         zset* zs = (zset*)o->ptr;
         dictRelease(zs->d);  // zsetDictType 不释放 key，由 skiplist 统一释放
         zslFree(zs->zsl);
-        std::free(zs);
+        zfree(zs);
     } else {
         lpFree((unsigned char*)o->ptr);
     }
@@ -190,7 +191,7 @@ void decrRefCount(robj* o) {
             case OBJ_ZSET: freeZsetObject(o); break;
             case OBJ_HASH: freeHashObject(o); break;
         }
-        std::free(o);  // embstr 的字符串内容与 robj 在同一块内存，一并释放
+        zfree(o);  // embstr 的字符串内容与 robj 在同一块内存，一并释放
     } else {
         o->refcount--;
     }

@@ -1,3 +1,4 @@
+#include "zmalloc.h"
 #include "zskiplist.h"
 
 #include <cstdlib>
@@ -6,14 +7,14 @@
 namespace mredis {
 
 static zskiplistNode* zslCreateNode(int level, double score, sds ele) {
-    auto* zn = (zskiplistNode*)std::malloc(sizeof(zskiplistNode) + level * sizeof(zskiplistNode::zskiplistLevel));
+    auto* zn = (zskiplistNode*)zmalloc(sizeof(zskiplistNode) + level * sizeof(zskiplistNode::zskiplistLevel));
     zn->score = score;
     zn->ele = ele;
     return zn;
 }
 
 zskiplist* zslCreate() {
-    auto* zsl = (zskiplist*)std::malloc(sizeof(zskiplist));
+    auto* zsl = (zskiplist*)zmalloc(sizeof(zskiplist));
     zsl->level = 1;
     zsl->length = 0;
     // header 是哨兵节点，拥有最大层数，不存数据
@@ -29,18 +30,18 @@ zskiplist* zslCreate() {
 
 void zslFreeNode(zskiplistNode* node) {
     sdsfree(node->ele);
-    std::free(node);
+    zfree(node);
 }
 
 void zslFree(zskiplist* zsl) {
     zskiplistNode* node = zsl->header->level[0].forward;
-    std::free(zsl->header);
+    zfree(zsl->header);
     while (node) {
         zskiplistNode* next = node->level[0].forward;
         zslFreeNode(node);
         node = next;
     }
-    std::free(zsl);
+    zfree(zsl);
 }
 
 // 幂次定律：层数为 k 的概率是 P^(k-1)*(1-P)

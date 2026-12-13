@@ -1,3 +1,4 @@
+#include "zmalloc.h"
 #include "adlist.h"
 
 #include <cstdlib>
@@ -5,7 +6,7 @@
 namespace mredis {
 
 list* listCreate() {
-    list* l = (list*)std::malloc(sizeof(list));
+    list* l = (list*)zmalloc(sizeof(list));
     l->head = l->tail = nullptr;
     l->len = 0;
     l->dup = nullptr;
@@ -19,7 +20,7 @@ void listEmpty(list* l) {
     while (cur) {
         listNode* next = cur->next;
         if (l->free) l->free(cur->value);
-        std::free(cur);
+        zfree(cur);
         cur = next;
     }
     l->head = l->tail = nullptr;
@@ -29,11 +30,11 @@ void listEmpty(list* l) {
 void listRelease(list* l) {
     if (!l) return;
     listEmpty(l);
-    std::free(l);
+    zfree(l);
 }
 
 list* listAddNodeHead(list* l, void* value) {
-    listNode* n = (listNode*)std::malloc(sizeof(listNode));
+    listNode* n = (listNode*)zmalloc(sizeof(listNode));
     n->value = value;
     n->prev = nullptr;
     n->next = l->head;
@@ -45,7 +46,7 @@ list* listAddNodeHead(list* l, void* value) {
 }
 
 list* listAddNodeTail(list* l, void* value) {
-    listNode* n = (listNode*)std::malloc(sizeof(listNode));
+    listNode* n = (listNode*)zmalloc(sizeof(listNode));
     n->value = value;
     n->next = nullptr;
     n->prev = l->tail;
@@ -57,7 +58,7 @@ list* listAddNodeTail(list* l, void* value) {
 }
 
 list* listInsertNode(list* l, listNode* old, void* value, int after) {
-    listNode* n = (listNode*)std::malloc(sizeof(listNode));
+    listNode* n = (listNode*)zmalloc(sizeof(listNode));
     n->value = value;
     if (after) {
         n->prev = old;
@@ -80,18 +81,18 @@ void listDelNode(list* l, listNode* node) {
     if (node->next) node->next->prev = node->prev;
     else l->tail = node->prev;
     if (l->free) l->free(node->value);
-    std::free(node);
+    zfree(node);
     l->len--;
 }
 
 listIter* listGetIterator(list* l, int direction) {
-    listIter* it = (listIter*)std::malloc(sizeof(listIter));
+    listIter* it = (listIter*)zmalloc(sizeof(listIter));
     if (direction == AL_START_HEAD) listRewind(l, it);
     else listRewindTail(l, it);
     return it;
 }
 
-void listReleaseIterator(listIter* it) { std::free(it); }
+void listReleaseIterator(listIter* it) { zfree(it); }
 
 void listRewind(list* l, listIter* li) {
     li->next = l->head;

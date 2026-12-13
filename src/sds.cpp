@@ -1,3 +1,4 @@
+#include "zmalloc.h"
 #include "sds.h"
 
 #include <cctype>
@@ -74,7 +75,7 @@ size_t sdsavail(const sds s) { return sdsalloc(s) - sdslen(s); }
 
 static sds sdsInit(char type, size_t len, size_t alloc) {
     int hdrlen = sdsHdrSize(type);
-    char* sh = (char*)std::malloc(hdrlen + alloc + 1);
+    char* sh = (char*)zmalloc(hdrlen + alloc + 1);
     sds s = sh + hdrlen;
     s[-1] = type;
     sdssetlen(s, len);
@@ -96,7 +97,7 @@ sds sdsdup(const sds s) { return sdsnewlen(s, sdslen(s)); }
 
 void sdsfree(sds s) {
     if (!s) return;
-    std::free(s - sdsHdrSize(s[-1]));
+    zfree(s - sdsHdrSize(s[-1]));
 }
 
 size_t sdsAllocSize(const sds s) { return sdsHdrSize(s[-1]) + sdsalloc(s) + 1; }
@@ -108,12 +109,12 @@ static sds sdsResize(sds s, size_t newalloc) {
     size_t len = sdslen(s);
     int oldhdr = sdsHdrSize(oldtype);
     if (type == oldtype) {
-        char* sh = (char*)std::realloc(s - oldhdr, oldhdr + newalloc + 1);
+        char* sh = (char*)zrealloc(s - oldhdr, oldhdr + newalloc + 1);
         s = sh + oldhdr;
     } else {
         sds ns = sdsInit(type, len, newalloc);
         std::memcpy(ns, s, len + 1);
-        std::free(s - oldhdr);
+        zfree(s - oldhdr);
         s = ns;
     }
     sdssetalloc(s, newalloc);

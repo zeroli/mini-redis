@@ -1,3 +1,4 @@
+#include "zmalloc.h"
 #include "dict.h"
 
 #include <cassert>
@@ -35,7 +36,7 @@ static void resetTable(dict* d, int i) {
 }
 
 dict* dictCreate(dictType* type) {
-    dict* d = (dict*)std::malloc(sizeof(dict));
+    dict* d = (dict*)zmalloc(sizeof(dict));
     d->type = type;
     resetTable(d, 0);
     resetTable(d, 1);
@@ -72,7 +73,7 @@ static int dictExpandInternal(dict* d, unsigned long size) {
     signed char exp = nextExp(size);
     if (exp == d->ht_size_exp[0]) return DICT_ERR;
     size_t n = (size_t)1 << exp;
-    dictEntry** table = (dictEntry**)std::calloc(n, sizeof(dictEntry*));
+    dictEntry** table = (dictEntry**)zcalloc(n, sizeof(dictEntry*));
     if (d->ht_table[0] == nullptr) {
         d->ht_size_exp[0] = exp;
         d->ht_used[0] = 0;
@@ -134,7 +135,7 @@ int dictRehash(dict* d, int n) {
     }
     // 全部搬完：1 号表变成 0 号表
     if (d->ht_used[0] == 0) {
-        std::free(d->ht_table[0]);
+        zfree(d->ht_table[0]);
         d->ht_table[0] = d->ht_table[1];
         d->ht_used[0] = d->ht_used[1];
         d->ht_size_exp[0] = d->ht_size_exp[1];
@@ -192,7 +193,7 @@ dictEntry* dictAddRaw(dict* d, void* key, dictEntry** existing) {
     if (index == -1) return nullptr;
     // rehash 期间新元素只插入 1 号表，保证 0 号表只减不增
     int t = dictIsRehashing(d) ? 1 : 0;
-    dictEntry* entry = (dictEntry*)std::malloc(sizeof(dictEntry));
+    dictEntry* entry = (dictEntry*)zmalloc(sizeof(dictEntry));
     entry->next = d->ht_table[t][index];
     d->ht_table[t][index] = entry;
     d->ht_used[t]++;
@@ -260,7 +261,7 @@ void dictFreeUnlinkedEntry(dict* d, dictEntry* he) {
     if (!he) return;
     dictFreeKey(d, he);
     dictFreeVal(d, he);
-    std::free(he);
+    zfree(he);
 }
 
 dictEntry* dictFind(dict* d, const void* key) {
@@ -288,12 +289,12 @@ static void dictClearTable(dict* d, int t) {
             dictEntry* next = he->next;
             dictFreeKey(d, he);
             dictFreeVal(d, he);
-            std::free(he);
+            zfree(he);
             d->ht_used[t]--;
             he = next;
         }
     }
-    std::free(d->ht_table[t]);
+    zfree(d->ht_table[t]);
     resetTable(d, t);
 }
 
@@ -307,7 +308,7 @@ void dictEmpty(dict* d) {
 void dictRelease(dict* d) {
     if (!d) return;
     dictEmpty(d);
-    std::free(d);
+    zfree(d);
 }
 
 /* ------------------------------ 迭代器 ------------------------------ */
@@ -333,7 +334,7 @@ static unsigned long long dictFingerprint(dict* d) {
 }
 
 dictIterator* dictGetIterator(dict* d) {
-    dictIterator* it = (dictIterator*)std::malloc(sizeof(dictIterator));
+    dictIterator* it = (dictIterator*)zmalloc(sizeof(dictIterator));
     it->d = d;
     it->table = 0;
     it->index = -1;
@@ -382,7 +383,7 @@ void dictReleaseIterator(dictIterator* it) {
         if (it->safe) it->d->pauserehash--;
         else assert(it->fingerprint == dictFingerprint(it->d) && "dict modified during unsafe iteration");
     }
-    std::free(it);
+    zfree(it);
 }
 
 /* ------------------------------ 随机与采样 ------------------------------ */

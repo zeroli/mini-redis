@@ -1,3 +1,4 @@
+#include "zmalloc.h"
 #include "intset.h"
 
 #include <cstdlib>
@@ -41,16 +42,16 @@ static void setAt(intset* is, int pos, int64_t value) {
 }
 
 intset* intsetNew() {
-    intset* is = (intset*)std::malloc(sizeof(intset));
+    intset* is = (intset*)zmalloc(sizeof(intset));
     is->encoding = INTSET_ENC_INT16;
     is->length = 0;
     return is;
 }
 
-void intsetFree(intset* is) { std::free(is); }
+void intsetFree(intset* is) { zfree(is); }
 
 static intset* intsetResize(intset* is, uint32_t len) {
-    return (intset*)std::realloc(is, sizeof(intset) + (size_t)len * is->encoding);
+    return (intset*)zrealloc(is, sizeof(intset) + (size_t)len * is->encoding);
 }
 
 // 二分查找。找到返回 1 并设置 pos；否则返回 0，pos 为应插入的位置

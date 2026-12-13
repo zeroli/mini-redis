@@ -101,6 +101,8 @@ const char* strEncoding(int encoding);
 const char* strType(int type);
 
 unsigned int LRU_CLOCK();
+// 新对象 lru 字段的初始值：LRU 策略下为当前时钟，LFU 策略下为 (分钟时间<<8 | LFU_INIT_VAL)。定义在 evict.cpp
+unsigned int objectInitialLru();
 
 // 常用 dictType（对应 server.c 中的同名定义）
 uint64_t dictSdsHash(const void* key);

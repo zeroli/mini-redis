@@ -12,6 +12,7 @@
 #include <cstring>
 #include <vector>
 
+#include "zmalloc.h"
 #include "server.h"
 
 namespace mredis {
@@ -113,7 +114,7 @@ unsigned long zsetLength(const robj* zobj) {
 void zsetConvert(robj* zobj) {
     if (zobj->encoding != OBJ_ENCODING_LISTPACK) return;
     unsigned char* lp = (unsigned char*)zobj->ptr;
-    zset* zs = (zset*)std::malloc(sizeof(zset));
+    zset* zs = (zset*)zmalloc(sizeof(zset));
     zs->d = dictCreate(&zsetDictType);
     zs->zsl = zslCreate();
     unsigned char* eptr = lpFirst(lp);

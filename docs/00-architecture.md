@@ -98,3 +98,22 @@ cmake --build build -j
 build/unit_tests            # 运行全部单元测试
 build/mini-redis-server     # 启动服务器（第 10 步后可用 redis-cli 连接）
 ```
+
+## 6. 完成状态与简化清单
+
+全部 21 步（step-00 ~ step-20）已完成，共 98 个单元测试。`git checkout step-NN-xxx` 可以回到任意一步，
+配合 `git diff step-(N-1) step-N` 阅读该步新增的代码，再读 `docs/NN-*.md`。
+
+与真实 Redis 相比的主要简化（各步文档中有详细说明）：
+
+| 方面 | Redis | mini-redis |
+|---|---|---|
+| List 大编码 | quicklist（listpack 节点的双向链表） | adlist |
+| 编码回退 | 部分类型删除元素后可转回紧凑编码 | Hash/ZSet 不回退 |
+| BGSAVE / BGREWRITEAOF | fork 子进程 + 写时复制 | 同步执行（Windows 无 fork） |
+| AOF | Redis 7 多文件 AOF（base + incr + manifest） | 单文件 AOF，重写时直接替换 |
+| 事务的 AOF 传播 | 用 MULTI/EXEC 包裹 | 逐条传播 |
+| 协议 | RESP2 + RESP3 | 仅 RESP2 |
+| 事件循环 | epoll / kqueue / select | select |
+| 内存 | jemalloc + RSS/碎片统计 | 系统 malloc + `_msize`/`malloc_usable_size` |
+| 未实现 | 复制、集群、Lua、Stream、ACL、客户端输出缓冲限制 | — |

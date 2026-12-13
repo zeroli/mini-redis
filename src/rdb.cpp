@@ -2,6 +2,7 @@
 //
 // Redis 通过 fork() 子进程在后台写快照（利用写时复制得到一致的内存视图）。
 // Windows 没有 fork，因此本项目的 BGSAVE 退化为同步保存；文件格式与流程（写临时文件 → rename）保持一致。
+#include "zmalloc.h"
 #include "rdb.h"
 
 #include <cerrno>
@@ -264,12 +265,12 @@ robj* rdbLoadObject(int type, rio* r) {
         sds blob = rdbGenericLoadStringObject(r);
         if (!blob) return nullptr;
         size_t len = sdslen(blob);
-        void* mem = std::malloc(len);
+        void* mem = zmalloc(len);
         std::memcpy(mem, blob, len);
         sdsfree(blob);
         // 基本的完整性检查（Redis 还有 deep sanitization 选项逐项校验）
         if (type == RDB_TYPE_SET_INTSET ? intsetBlobLen((intset*)mem) != len : lpBytes((unsigned char*)mem) != len) {
-            std::free(mem);
+            zfree(mem);
             return nullptr;
         }
         int otype = type == RDB_TYPE_HASH_LISTPACK ? OBJ_HASH : type == RDB_TYPE_ZSET_LISTPACK ? OBJ_ZSET : OBJ_SET;
