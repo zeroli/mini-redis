@@ -6,6 +6,7 @@
 #include <cstring>
 #include <string>
 
+#include "aof.h"
 #include "server.h"
 #include "version.h"
 
@@ -44,6 +45,7 @@ int main(int argc, char** argv) {
     }
     initServer();
     loadDataFromDisk();
+    if (openAppendOnlyFileOnStartup() != C_OK) return 1;
     if (listenToPort() != C_OK) return 1;
     aeCreateFileEvent(server.el, server.ipfd, AE_READABLE, acceptTcpHandler, nullptr);
     aeCreateTimeEvent(server.el, 1, serverCron, nullptr, nullptr);

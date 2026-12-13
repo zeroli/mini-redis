@@ -322,12 +322,22 @@ void spopCommand(client* c) {
     long size = (long)setTypeSize(set);
     if (count > size) count = size;
     if (hascount) addReplyArrayLen(c, count);
+    // 随机结果不能直接重放：传播时把 SPOP 改写为确定性的 SREM key m1 m2 ...
+    robj** propargv = new robj*[count + 2];
+    propargv[0] = createStringObject("SREM", 4);
+    propargv[1] = c->argv[1];
+    incrRefCount(c->argv[1]);
     for (long i = 0; i < count; i++) {
         sds ele = setTypeRandomElement(set);
         setTypeRemove(set, ele);
+        propargv[i + 2] = createStringObject(ele, sdslen(ele));
         addReplyBulkSds(c, ele);
     }
-    // 传播时 Redis 会把 SPOP 改写为确定性的 SREM（随机结果不能直接重放），第 17 步的 AOF 中体现
+    if (count) replaceClientCommandVector(c, (int)count + 2, propargv);
+    else {
+        for (int j = 0; j < 2; j++) decrRefCount(propargv[j]);
+        delete[] propargv;
+    }
     if (setTypeSize(set) == 0) dbDelete(c->db, c->argv[1]);
     if (count) {
         signalModifiedKey(c, c->db, c->argv[1]);

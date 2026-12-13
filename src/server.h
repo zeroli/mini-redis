@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -208,6 +209,8 @@ struct redisServer {
     int aof_fsync;
     std::string aof_filename;
     sds aof_buf = nullptr;
+    FILE* aof_fp = nullptr;
+    int aof_selected_db = -1;  // AOF 中最后一次 SELECT 的库，切库时需补写 SELECT
     int aof_fd = -1;
     long long aof_last_fsync = 0;
     long long aof_current_size = 0;
@@ -280,6 +283,7 @@ void addReplyArrayLen(client* c, long length);
 size_t addReplyDeferredLen(client* c);  // 返回占位偏移，稍后用 setDeferredArrayLen 填写
 void setDeferredArrayLen(client* c, size_t offset, long length);
 void rewriteClientCommandVector(client* c, int argc, ...);  // 改写 argv（用于 AOF 传播，如 EXPIRE→PEXPIREAT）
+void replaceClientCommandVector(client* c, int argc, robj** argv);
 
 /* ------------------------- db.cpp ------------------------- */
 robj* lookupKey(redisDb* db, robj* key, int flags);

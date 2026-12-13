@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "aof.h"
 #include "rdb.h"
 #include "server.h"
 #include "version.h"
@@ -102,6 +103,8 @@ static redisCommand redisCommandTable[] = {
     // rdb.cpp
     {"save", saveCommand, 1, CMD_ADMIN | CMD_NO_MULTI, 0, 0},
     {"bgsave", bgsaveCommand, -1, CMD_ADMIN, 0, 0},
+    // aof.cpp
+    {"bgrewriteaof", bgrewriteaofCommand, 1, CMD_ADMIN | CMD_NO_MULTI, 0, 0},
     {"lastsave", lastsaveCommand, 1, CMD_FAST, 0, 0},
     {"debug", debugCommand, -2, CMD_ADMIN, 0, 0},
     // db.cpp
@@ -233,15 +236,16 @@ redisCommand* lookupCommand(robj** argv, int argc) {
 
 /* ------------------------- 命令执行 ------------------------- */
 
-// call()：真正执行命令，并负责统计（后续步骤在这里做 AOF 传播）
+// call()：真正执行命令，负责统计，并把改变了数据的命令传播到 AOF
 void call(client* c, int flags) {
-    (void)flags;
     long long dirty = server.dirty;
     long long start = ustime();
     c->cmd->proc(c);
     long long duration = ustime() - start;
     dirty = server.dirty - dirty;
-    (void)dirty;
+    // 用 dirty 判断命令是否真的修改了数据（如 DEL 不存在的键不传播）；
+    // 此时的 argv 可能已被命令改写为确定性形式（EXPIRE→PEXPIREAT、SPOP→SREM 等）
+    if ((flags & CMD_CALL_PROPAGATE_AOF) && dirty > 0) propagate(c->db->id, c->argv, c->argc);
     c->lastcmd = c->cmd;
     c->cmd->calls++;
     c->cmd->microseconds += duration;
@@ -309,6 +313,7 @@ long long serverCron(aeEventLoop* el, long long, void*) {
         }
     }
     freeClientsInAsyncFreeQueue();
+    aofCron();
     if (server.shutdown_asap) {
         if (prepareForShutdown() == C_OK) aeStop(el);
         server.shutdown_asap = 0;
@@ -317,8 +322,10 @@ long long serverCron(aeEventLoop* el, long long, void*) {
     return 1000 / server.hz;
 }
 
-// 每次进入多路复用等待前调用：把累计的回复一次性写出去
+// 每次进入多路复用等待前调用：先把 AOF 缓冲写入文件，再写回复——
+// 这样客户端收到 OK 时，命令至少已经进入了操作系统的页缓存
 void beforeSleep(aeEventLoop*) {
+    flushAppendOnlyFile(0);
     handleClientsWithPendingWrites();
     freeClientsInAsyncFreeQueue();
 }
@@ -329,6 +336,10 @@ int prepareForShutdown() {
         aeDeleteFileEvent(server.el, server.ipfd, AE_READABLE);
         anetClose(server.ipfd);
         server.ipfd = -1;
+    }
+    if (server.aof_fp) {
+        serverLog(LL_NOTICE, "Calling fsync() on the AOF file.");
+        stopAppendOnly();
     }
     // 配置了 save 规则时，退出前做一次同步快照
     if (!server.saveparams.empty()) {
@@ -385,6 +396,7 @@ void initServer() {
     server.clients_to_close = listCreate();
     server.clients_pending_write = listCreate();
     createSharedObjects();
+    server.aof_buf = sdsempty();
     server.el = aeCreateEventLoop();
     server.db = new redisDb[server.dbnum];
     for (int j = 0; j < server.dbnum; j++) {
@@ -425,10 +437,18 @@ int parseSaveParams(const char* value) {
     return C_OK;
 }
 
-// 启动时加载持久化数据（第 17 步会优先加载 AOF）
+// 启动时加载持久化数据：开启 AOF 且文件存在时优先用 AOF（它通常比 RDB 更新）
 void loadDataFromDisk() {
     long long start = ustime();
-    if (rdbLoad(rdbFullPath().c_str()) == C_OK)
+    std::string aofpath = aofFullPath();
+    FILE* probe = server.aof_enabled ? std::fopen(aofpath.c_str(), "rb") : nullptr;
+    if (probe) {
+        std::fclose(probe);
+        if (loadAppendOnlyFile(aofpath.c_str()) == C_OK)
+            serverLog(LL_NOTICE, "DB loaded from append only file: %.3f seconds", (double)(ustime() - start) / 1000000);
+        else
+            serverLog(LL_WARNING, "Fatal error loading the AOF.");
+    } else if (rdbLoad(rdbFullPath().c_str()) == C_OK)
         serverLog(LL_NOTICE, "DB loaded from disk: %.3f seconds", (double)(ustime() - start) / 1000000);
     else if (errno != ENOENT)
         serverLog(LL_WARNING, "Fatal error loading the DB. Exiting.");
@@ -452,6 +472,8 @@ int listenToPort() {
 
 static configEnum loglevelEnum[] = {
     {"debug", LL_DEBUG}, {"verbose", LL_VERBOSE}, {"notice", LL_NOTICE}, {"warning", LL_WARNING}, {nullptr, 0}};
+static configEnum aofFsyncEnum[] = {
+    {"no", AOF_FSYNC_NO}, {"everysec", AOF_FSYNC_EVERYSEC}, {"always", AOF_FSYNC_ALWAYS}, {nullptr, 0}};
 
 // 每项配置描述其类型和存储位置，CONFIG GET/SET 与命令行参数共用同一张表（Redis 7 config.c 的思路）
 static standardConfig configs[] = {
@@ -473,6 +495,11 @@ static standardConfig configs[] = {
     {"dbfilename", CFG_STRING, &server.rdb_filename, 0, 0, nullptr},
     {"save", CFG_STRING, &server.save_config, 0, 0, nullptr},
     {"active-expire-enabled", CFG_BOOL, &server.active_expire_enabled, 0, 1, nullptr},
+    {"appendonly", CFG_BOOL, &server.aof_enabled, 0, 1, nullptr},
+    {"appendfsync", CFG_ENUM, &server.aof_fsync, 0, 0, aofFsyncEnum},
+    {"appendfilename", CFG_STRING, &server.aof_filename, 0, 0, nullptr},
+    {"auto-aof-rewrite-percentage", CFG_INT, &server.aof_rewrite_perc, 0, INT_MAX, nullptr},
+    {"auto-aof-rewrite-min-size", CFG_LL, &server.aof_rewrite_min_size, 0, LLONG_MAX, nullptr},
 };
 
 standardConfig* lookupConfig(const char* name) {
@@ -492,12 +519,21 @@ int configSetValue(standardConfig* cfg, const char* value, std::string& err) {
         *(std::string*)cfg->ptr = value;
         return C_OK;
     case CFG_BOOL:
-        if (!strcasecmp(value, "yes")) *(int*)cfg->ptr = 1;
-        else if (!strcasecmp(value, "no")) *(int*)cfg->ptr = 0;
+        if (!strcasecmp(value, "yes")) ll = 1;
+        else if (!strcasecmp(value, "no")) ll = 0;
         else {
             err = "argument must be 'yes' or 'no'";
             return C_ERR;
         }
+        // 运行期开关 AOF：开启时先基于当前数据重写出完整 AOF（server.db 为空说明还在启动参数解析阶段）
+        if (cfg->ptr == &server.aof_enabled && server.db && ll != *(int*)cfg->ptr) {
+            if (ll && startAppendOnly() != C_OK) {
+                err = "Unable to turn on AOF. Check server logs.";
+                return C_ERR;
+            }
+            if (!ll) stopAppendOnly();
+        }
+        *(int*)cfg->ptr = (int)ll;
         return C_OK;
     case CFG_ENUM:
         for (const configEnum* e = cfg->enums; e->name; e++) {
@@ -650,9 +686,11 @@ static sds genRedisInfoString(const char* section) {
         if (sections++) info = sdscat(info, "\r\n");
         info = sdscatprintf(info,
                             "# Persistence\r\nloading:%d\r\nrdb_changes_since_last_save:%lld\r\n"
-                            "rdb_last_save_time:%lld\r\nrdb_last_bgsave_status:%s\r\n",
+                            "rdb_last_save_time:%lld\r\nrdb_last_bgsave_status:%s\r\n"
+                            "aof_enabled:%d\r\naof_current_size:%lld\r\naof_base_size:%lld\r\n",
                             server.loading, server.dirty, (long long)server.lastsave,
-                            server.lastbgsave_status == C_OK ? "ok" : "err");
+                            server.lastbgsave_status == C_OK ? "ok" : "err", server.aof_enabled,
+                            server.aof_current_size, server.aof_rewrite_base_size);
     }
     if (want("stats")) {
         if (sections++) info = sdscat(info, "\r\n");

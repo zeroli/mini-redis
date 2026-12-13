@@ -6,7 +6,7 @@
 #include <climits>
 #include <cstring>
 #include <vector>
-
+#include "aof.h"
 #include "server.h"
 
 namespace mredis {
@@ -22,10 +22,11 @@ int keyIsExpired(redisDb* db, robj* key) {
     return mstime() > when;
 }
 
-// 删除一个过期键。第 17 步会在这里向 AOF 追加一条 DEL，保证重放结果一致
+// 删除一个过期键，并向 AOF 追加一条 DEL：重放时不依赖时间也能得到一致结果
 void deleteExpiredKeyAndPropagate(redisDb* db, robj* keyobj) {
     dbDelete(db, keyobj);
     server.stat_expiredkeys++;
+    propagateDeletion(db, keyobj);
     signalModifiedKey(nullptr, db, keyobj);
 }
 

@@ -300,6 +300,15 @@ void rewriteClientCommandVector(client* c, int argc, ...) {
     c->cmd = cmd;
 }
 
+// 用调用者构造好的 argv 数组整体替换（接管数组及其中对象的引用）
+void replaceClientCommandVector(client* c, int argc, robj** argv) {
+    redisCommand* cmd = c->cmd;
+    freeClientArgv(c);
+    c->argv = argv;
+    c->argc = argc;
+    c->cmd = cmd;
+}
+
 /* ------------------------- 写回 ------------------------- */
 
 static void sendReplyToClient(aeEventLoop*, int, void* privdata, int) { writeToClient((client*)privdata, 1); }
