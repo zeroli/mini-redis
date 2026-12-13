@@ -127,14 +127,17 @@ int selectDb(client* c, int id) {
     return C_OK;
 }
 
-// 键被修改的通知点：第 19 步在此使 WATCH 该键的事务失效
+// 键被修改的通知点：使 WATCH 该键的事务失效（Redis 中这里还会使客户端缓存失效）
 void signalModifiedKey(client* c, redisDb* db, robj* key) {
     (void)c;
-    (void)db;
-    (void)key;
+    touchWatchedKey(db, key);
 }
 
-void signalFlushedDb(int dbid) { (void)dbid; }
+// FLUSHDB/FLUSHALL：dbid 为 -1 表示所有库
+void signalFlushedDb(int dbid) {
+    for (int j = 0; j < server.dbnum; j++)
+        if (dbid == -1 || dbid == j) touchAllWatchedKeysInDb(&server.db[j]);
+}
 
 int checkType(client* c, robj* o, int type) {
     if (o && o->type != type) {

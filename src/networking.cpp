@@ -63,6 +63,8 @@ void freeClient(client* c) {
         if (ln) listDelNode(server.clients_to_close, ln);
     }
     pubsubFreeClient(c);
+    unwatchAllKeys(c);
+    freeClientMultiState(c);
     listRelease(c->watched_keys);
     dictRelease(c->pubsub_channels);
     listRelease(c->pubsub_patterns);

@@ -223,6 +223,12 @@ static redisCommand redisCommandTable[] = {
     {"punsubscribe", punsubscribeCommand, -1, CMD_PUBSUB | CMD_ALLOW_IN_SUBSCRIBE, 0, 0},
     {"publish", publishCommand, 3, CMD_PUBSUB | CMD_FAST, 0, 0},
     {"pubsub", pubsubCommand, -2, CMD_PUBSUB, 0, 0},
+    // multi.cpp
+    {"multi", multiCommand, 1, CMD_FAST | CMD_NO_MULTI, 0, 0},
+    {"exec", execCommand, 1, CMD_NO_MULTI, 0, 0},
+    {"discard", discardCommand, 1, CMD_FAST | CMD_NO_MULTI, 0, 0},
+    {"watch", watchCommand, -2, CMD_FAST | CMD_NO_MULTI, 0, 0},
+    {"unwatch", unwatchCommand, 1, CMD_FAST, 0, 0},
 };
 
 static void populateCommandTable() {
@@ -252,7 +258,9 @@ void call(client* c, int flags) {
     dirty = server.dirty - dirty;
     // 用 dirty 判断命令是否真的修改了数据（如 DEL 不存在的键不传播）；
     // 此时的 argv 可能已被命令改写为确定性形式（EXPIRE→PEXPIREAT、SPOP→SREM 等）
-    if ((flags & CMD_CALL_PROPAGATE_AOF) && dirty > 0) propagate(c->db->id, c->argv, c->argc);
+    // EXEC 内部的每条命令已经各自传播过了，EXEC 本身不再传播
+    if ((flags & CMD_CALL_PROPAGATE_AOF) && dirty > 0 && c->cmd->proc != execCommand)
+        propagate(c->db->id, c->argv, c->argc);
     c->lastcmd = c->cmd;
     c->cmd->calls++;
     c->cmd->microseconds += duration;
@@ -269,6 +277,7 @@ int processCommand(client* c) {
     }
     c->cmd = lookupCommand(c->argv, c->argc);
     if (!c->cmd) {
+        flagTransaction(c);
         sds args = sdsempty();
         for (int i = 1; i < c->argc && sdslen(args) < 128; i++)
             args = sdscatprintf(args, "'%.*s' ", (int)(128 - sdslen(args)), (char*)c->argv[i]->ptr);
@@ -277,6 +286,7 @@ int processCommand(client* c) {
         return C_OK;
     }
     if ((c->cmd->arity > 0 && c->cmd->arity != c->argc) || (c->argc < -c->cmd->arity)) {
+        flagTransaction(c);
         addReplyErrorArity(c);
         return C_OK;
     }
@@ -287,6 +297,20 @@ int processCommand(client* c) {
                             "allowed in this context",
                             c->cmd->declared_name);
         return C_OK;
+    }
+    // MULTI 上下文：除了控制事务本身的几条命令，其余一律入队而不执行
+    if (c->flags & CLIENT_MULTI) {
+        auto p = c->cmd->proc;
+        if (p != execCommand && p != discardCommand && p != multiCommand && p != watchCommand) {
+            if (c->cmd->flags & CMD_NO_MULTI) {
+                flagTransaction(c);
+                addReplyErrorFormat(c, "Command not allowed inside a transaction");
+                return C_OK;
+            }
+            queueMultiCommand(c);
+            addReply(c, shared.queued);
+            return C_OK;
+        }
     }
     call(c, CMD_CALL_FULL);
     return C_OK;
