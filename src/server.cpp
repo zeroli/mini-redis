@@ -173,6 +173,22 @@ static redisCommand redisCommandTable[] = {
     {"hvals", hvalsCommand, 2, CMD_READONLY, 0, 0},
     {"hincrby", hincrbyCommand, 4, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
     {"hincrbyfloat", hincrbyfloatCommand, 4, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    // t_set.cpp
+    {"sadd", saddCommand, -3, CMD_WRITE | CMD_DENYOOM | CMD_FAST, 0, 0},
+    {"srem", sremCommand, -3, CMD_WRITE | CMD_FAST, 0, 0},
+    {"sismember", sismemberCommand, 3, CMD_READONLY | CMD_FAST, 0, 0},
+    {"smismember", smismemberCommand, -3, CMD_READONLY | CMD_FAST, 0, 0},
+    {"scard", scardCommand, 2, CMD_READONLY | CMD_FAST, 0, 0},
+    {"smembers", smembersCommand, 2, CMD_READONLY, 0, 0},
+    {"smove", smoveCommand, 4, CMD_WRITE | CMD_FAST, 0, 0},
+    {"spop", spopCommand, -2, CMD_WRITE | CMD_FAST, 0, 0},
+    {"srandmember", srandmemberCommand, -2, CMD_READONLY, 0, 0},
+    {"sinter", sinterCommand, -2, CMD_READONLY, 0, 0},
+    {"sinterstore", sinterstoreCommand, -3, CMD_WRITE | CMD_DENYOOM, 0, 0},
+    {"sunion", sunionCommand, -2, CMD_READONLY, 0, 0},
+    {"sunionstore", sunionstoreCommand, -3, CMD_WRITE | CMD_DENYOOM, 0, 0},
+    {"sdiff", sdiffCommand, -2, CMD_READONLY, 0, 0},
+    {"sdiffstore", sdiffstoreCommand, -3, CMD_WRITE | CMD_DENYOOM, 0, 0},
 };
 
 static void populateCommandTable() {
