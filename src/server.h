@@ -1,0 +1,360 @@
+// server.h：全局服务器状态、客户端、数据库与命令表定义（对应 Redis server.h）。
+// 与 Redis 一样，这是一个"汇总"头文件：命令实现文件只需包含它。
+#pragma once
+#include <cstdarg>
+#include <cstdint>
+#include <ctime>
+#include <string>
+#include <vector>
+
+#include "adlist.h"
+#include "ae.h"
+#include "dict.h"
+#include "intset.h"
+#include "listpack.h"
+#include "object.h"
+#include "resp.h"
+#include "sds.h"
+#include "util.h"
+
+namespace mredis {
+
+#define C_OK 0
+#define C_ERR -1
+
+#define CONFIG_DEFAULT_DBNUM 16
+#define CONFIG_DEFAULT_HZ 10
+#define CONFIG_DEFAULT_PORT 6379
+#define CONFIG_BINDADDR_DEFAULT "127.0.0.1"
+#define PROTO_IOBUF_LEN (1024 * 16)
+#define PROTO_REPLY_CHUNK_BYTES (16 * 1024)
+#define CONFIG_DEFAULT_MAX_CLIENTS 10000
+
+/* 日志级别 */
+#define LL_DEBUG 0
+#define LL_VERBOSE 1
+#define LL_NOTICE 2
+#define LL_WARNING 3
+
+/* 客户端标志 */
+#define CLIENT_MULTI (1 << 3)             // 处于 MULTI 上下文
+#define CLIENT_DIRTY_CAS (1 << 5)         // WATCH 的键被修改，EXEC 将失败
+#define CLIENT_CLOSE_AFTER_REPLY (1 << 6)  // 回复发送完毕后关闭（QUIT、协议错误）
+#define CLIENT_CLOSE_ASAP (1 << 10)       // 下一次 beforeSleep 中异步释放
+#define CLIENT_DIRTY_EXEC (1 << 12)       // MULTI 中有命令入队失败，EXEC 将失败
+#define CLIENT_PUBSUB (1 << 18)           // 订阅模式
+#define CLIENT_PENDING_WRITE (1 << 21)    // 已在 clients_pending_write 队列中
+#define CLIENT_FAKE (1 << 30)             // 无连接的伪客户端（AOF 加载、单元测试）
+
+/* 命令标志 */
+#define CMD_WRITE (1 << 0)
+#define CMD_READONLY (1 << 1)
+#define CMD_DENYOOM (1 << 2)   // 可能增加内存，超过 maxmemory 时拒绝
+#define CMD_ADMIN (1 << 4)
+#define CMD_PUBSUB (1 << 5)
+#define CMD_FAST (1 << 14)
+#define CMD_NO_MULTI (1 << 24)       // 不能在 MULTI 中使用
+#define CMD_ALLOW_IN_SUBSCRIBE (1 << 25)  // 订阅模式下允许执行（SUBSCRIBE/PING/QUIT...）
+
+/* call() 标志 */
+#define CMD_CALL_NONE 0
+#define CMD_CALL_PROPAGATE_AOF (1 << 0)
+#define CMD_CALL_FULL CMD_CALL_PROPAGATE_AOF
+
+/* lookupKey 标志 */
+#define LOOKUP_NONE 0
+#define LOOKUP_NOTOUCH (1 << 0)  // 不更新 LRU（OBJECT IDLETIME 等）
+#define LOOKUP_WRITE (1 << 3)
+
+struct client;
+using redisCommandProc = void(client* c);
+
+struct redisCommand {
+    const char* declared_name;
+    redisCommandProc* proc;
+    int arity;  // 正数：参数个数必须相等；负数：至少 -arity 个（含命令名）
+    int flags;
+    long long calls;
+    long long microseconds;
+};
+
+struct redisDb {
+    struct dict* dict;   // 键空间：sds → robj（成员名与类型同名，故后续需写 struct dict）
+    struct dict* expires;       // 过期表：sds(共享键空间的 key) → 毫秒时间戳
+    struct dict* watched_keys;  // WATCH：robj key → list<client*>
+    int id;
+    long long avg_ttl;
+    unsigned long expires_cursor;  // 定期过期扫描的游标
+};
+
+// MULTI 队列中的一条命令
+struct multiCmd {
+    robj** argv;
+    int argc;
+    redisCommand* cmd;
+};
+
+struct multiState {
+    multiCmd* commands = nullptr;
+    int count = 0;
+};
+
+struct client {
+    uint64_t id = 0;
+    int fd = -1;
+    int flags = 0;
+    redisDb* db = nullptr;
+    robj* name = nullptr;
+    sds querybuf = nullptr;
+    size_t qb_pos = 0;  // querybuf 中已经解析的位置
+    RespParser parser;
+    int argc = 0;
+    robj** argv = nullptr;
+    redisCommand* cmd = nullptr;
+    redisCommand* lastcmd = nullptr;
+    sds reply = nullptr;  // 输出缓冲（Redis 中是 16KB 静态 buf + reply 链表，这里简化为一个 sds）
+    size_t sentlen = 0;
+    long long ctime = 0;
+    long long lastinteraction = 0;
+    listNode* client_list_node = nullptr;
+    char ip[46] = {0};
+    int port = 0;
+    // 事务
+    multiState mstate;
+    list* watched_keys = nullptr;  // watchedKey*
+    // 发布订阅
+    dict* pubsub_channels = nullptr;  // channel robj → NULL
+    list* pubsub_patterns = nullptr;  // pattern robj
+};
+
+// 预先编码好的常用回复，避免每次重新格式化
+struct sharedObjectsStruct {
+    robj *crlf, *ok, *err, *emptybulk, *czero, *cone, *pong, *queued, *null_bulk, *null_array, *emptyarray,
+        *wrongtypeerr, *nokeyerr, *syntaxerr, *outofrangeerr, *noautherr, *oomerr, *execaborterr, *noscripterr,
+        *messagebulk, *pmessagebulk, *subscribebulk, *unsubscribebulk, *psubscribebulk, *punsubscribebulk,
+        *del, *unlink, *rpop, *lpop, *lpush, *rpush, *pexpireat, *set, *select[16], *mbulkhdr[32], *bulkhdr[32];
+};
+
+/* 配置项 */
+enum ConfigType { CFG_BOOL, CFG_INT, CFG_LL, CFG_SIZE, CFG_STRING, CFG_ENUM };
+struct configEnum {
+    const char* name;
+    int val;
+};
+struct standardConfig {
+    const char* name;
+    ConfigType type;
+    void* ptr;
+    long long min, max;
+    const configEnum* enums;
+};
+
+struct redisServer {
+    /* 通用 */
+    int port;
+    std::string bindaddr;
+    int hz;
+    int verbosity;
+    aeEventLoop* el = nullptr;
+    int ipfd = -1;
+    redisDb* db = nullptr;
+    int dbnum;
+    dict* commands = nullptr;
+    int shutdown_asap = 0;
+    long long cronloops = 0;
+    int loading = 0;
+    /* 客户端 */
+    list* clients = nullptr;
+    list* clients_to_close = nullptr;
+    list* clients_pending_write = nullptr;
+    client* current_client = nullptr;
+    uint64_t next_client_id = 1;
+    int maxclients;
+    /* 统计 */
+    long long dirty = 0;  // 上次保存后的修改次数
+    long long stat_numcommands = 0;
+    long long stat_numconnections = 0;
+    long long stat_expiredkeys = 0;
+    long long stat_evictedkeys = 0;
+    long long stat_keyspace_hits = 0;
+    long long stat_keyspace_misses = 0;
+    long long stat_rejected_conn = 0;
+    time_t stat_starttime = 0;
+    /* 缓存的时间，每次事件循环更新，避免频繁系统调用 */
+    long long ustime = 0;
+    long long mstime = 0;
+    time_t unixtime = 0;
+    unsigned int lruclock = 0;
+    /* 编码转换阈值（与 redis.conf 同名） */
+    long long list_max_listpack_size;
+    long long hash_max_listpack_entries;
+    long long hash_max_listpack_value;
+    long long set_max_intset_entries;
+    long long set_max_listpack_entries;
+    long long set_max_listpack_value;
+    long long zset_max_listpack_entries;
+    long long zset_max_listpack_value;
+    /* 过期 */
+    int active_expire_enabled;
+    /* RDB */
+    std::string rdb_filename;
+    std::string dir;
+    long long lastsave = 0;
+    int lastbgsave_status = C_OK;
+    std::vector<std::pair<long long, long long>> saveparams;  // save <seconds> <changes>
+    /* AOF */
+    int aof_enabled;
+    int aof_fsync;
+    std::string aof_filename;
+    sds aof_buf = nullptr;
+    int aof_fd = -1;
+    long long aof_last_fsync = 0;
+    long long aof_current_size = 0;
+    long long aof_rewrite_base_size = 0;
+    int aof_rewrite_perc;
+    long long aof_rewrite_min_size;
+    /* 发布订阅 */
+    dict* pubsub_channels = nullptr;  // channel → list<client*>
+    dict* pubsub_patterns = nullptr;  // pattern → list<client*>
+    /* 内存与淘汰 */
+    long long maxmemory;
+    int maxmemory_policy;
+    int maxmemory_samples;
+    int lfu_log_factor;
+    int lfu_decay_time;
+};
+
+extern redisServer server;
+extern sharedObjectsStruct shared;
+
+/* ------------------------- server.cpp ------------------------- */
+void initServerConfig();
+void initServer();
+int listenToPort();
+void serverLog(int level, const char* fmt, ...);
+redisCommand* lookupCommand(robj** argv, int argc);
+redisCommand* lookupCommandByCString(const char* s);
+int processCommand(client* c);
+void call(client* c, int flags);
+void updateCachedTime();
+long long serverCron(aeEventLoop* el, long long id, void* clientData);
+void beforeSleep(aeEventLoop* el);
+int prepareForShutdown();
+standardConfig* lookupConfig(const char* name);
+int configSetValue(standardConfig* cfg, const char* value, std::string& err);
+sds configGetValue(standardConfig* cfg);
+
+/* ------------------------- networking.cpp ------------------------- */
+client* createClient(int fd);
+void freeClient(client* c);
+void freeClientAsync(client* c);
+void freeClientsInAsyncFreeQueue();
+void resetClient(client* c);
+void freeClientArgv(client* c);
+void processInputBuffer(client* c);
+void processCommandArgs(client* c, std::vector<robj*>& args);  // 用一组参数执行一条命令（伪客户端使用）
+void acceptTcpHandler(aeEventLoop* el, int fd, void* privdata, int mask);
+void readQueryFromClient(aeEventLoop* el, int fd, void* privdata, int mask);
+int writeToClient(client* c, int handler_installed);
+int handleClientsWithPendingWrites();
+void addReply(client* c, robj* obj);
+void addReplySds(client* c, sds s);
+void addReplyProto(client* c, const char* s, size_t len);
+void addReplyError(client* c, const char* err);
+void addReplyErrorFormat(client* c, const char* fmt, ...);
+void addReplyErrorArity(client* c);
+void addReplyStatus(client* c, const char* status);
+void addReplyLongLong(client* c, long long ll);
+void addReplyBulk(client* c, robj* obj);
+void addReplyBulkCBuffer(client* c, const void* p, size_t len);
+void addReplyBulkCString(client* c, const char* s);
+void addReplyBulkSds(client* c, sds s);  // 会释放 s
+void addReplyBulkLongLong(client* c, long long ll);
+void addReplyDouble(client* c, double d);
+void addReplyNull(client* c);
+void addReplyNullArray(client* c);
+void addReplyArrayLen(client* c, long length);
+size_t addReplyDeferredLen(client* c);  // 返回占位偏移，稍后用 setDeferredArrayLen 填写
+void setDeferredArrayLen(client* c, size_t offset, long length);
+void rewriteClientCommandVector(client* c, int argc, ...);  // 改写 argv（用于 AOF 传播，如 EXPIRE→PEXPIREAT）
+
+/* ------------------------- db.cpp ------------------------- */
+robj* lookupKey(redisDb* db, robj* key, int flags);
+robj* lookupKeyRead(redisDb* db, robj* key);
+robj* lookupKeyWrite(redisDb* db, robj* key);
+robj* lookupKeyReadOrReply(client* c, robj* key, robj* reply);
+robj* lookupKeyWriteOrReply(client* c, robj* key, robj* reply);
+void dbAdd(redisDb* db, robj* key, robj* val);
+void dbOverwrite(redisDb* db, robj* key, robj* val);
+#define SETKEY_KEEPTTL 1
+void setKey(client* c, redisDb* db, robj* key, robj* val, int flags);
+int dbExists(redisDb* db, robj* key);
+int dbDelete(redisDb* db, robj* key);
+robj* dbRandomKey(redisDb* db);
+robj* dbUnshareStringValue(redisDb* db, robj* key, robj* o);
+long long emptyData(int dbnum);
+int selectDb(client* c, int id);
+void signalModifiedKey(client* c, redisDb* db, robj* key);
+void signalFlushedDb(int dbid);
+int checkType(client* c, robj* o, int type);
+int getLongLongFromObjectOrReply(client* c, robj* o, long long* target, const char* msg);
+int getLongFromObjectOrReply(client* c, robj* o, long* target, const char* msg);
+int getDoubleFromObjectOrReply(client* c, robj* o, double* target, const char* msg);
+int getPositiveLongFromObjectOrReply(client* c, robj* o, long* target, const char* msg);
+long long dbTotalServerKeyCount();
+
+/* ------------------------- expire.cpp ------------------------- */
+void setExpire(client* c, redisDb* db, robj* key, long long when);
+long long getExpire(redisDb* db, robj* key);
+int removeExpire(redisDb* db, robj* key);
+int expireIfNeeded(redisDb* db, robj* key);
+int keyIsExpired(redisDb* db, robj* key);
+void activeExpireCycle();
+void deleteExpiredKeyAndPropagate(redisDb* db, robj* keyobj);
+
+/* ------------------------- 命令实现 ------------------------- */
+void pingCommand(client* c);
+void echoCommand(client* c);
+void commandCommand(client* c);
+void infoCommand(client* c);
+void configCommand(client* c);
+void clientCommand(client* c);
+void quitCommand(client* c);
+void shutdownCommand(client* c);
+void timeCommand(client* c);
+// db.cpp
+void delCommand(client* c);
+void existsCommand(client* c);
+void selectCommand(client* c);
+void dbsizeCommand(client* c);
+void flushdbCommand(client* c);
+void flushallCommand(client* c);
+void keysCommand(client* c);
+void scanCommand(client* c);
+void typeCommand(client* c);
+void renameCommand(client* c);
+void renamenxCommand(client* c);
+void randomkeyCommand(client* c);
+void objectCommand(client* c);
+// t_string.cpp
+void setCommand(client* c);
+void setnxCommand(client* c);
+void setexCommand(client* c);
+void psetexCommand(client* c);
+void getCommand(client* c);
+void getdelCommand(client* c);
+void getsetCommand(client* c);
+void msetCommand(client* c);
+void msetnxCommand(client* c);
+void mgetCommand(client* c);
+void appendCommand(client* c);
+void strlenCommand(client* c);
+void incrCommand(client* c);
+void decrCommand(client* c);
+void incrbyCommand(client* c);
+void decrbyCommand(client* c);
+void incrbyfloatCommand(client* c);
+void getrangeCommand(client* c);
+void setrangeCommand(client* c);
+
+}  // namespace mredis
